@@ -937,6 +937,14 @@ with socket.socket(socket.AF_UNIX) as server:
         env = {**os.environ, "TERM_NOTIFY_LOG": log, "TERM_NOTIFY_TTY": "/dev/tty",
                "TERM_PROGRAM": "herdr", "HERDR_ENV": "1", "HERDR_PANE_ID": "w1:p1",
                "HERDR_SOCKET_PATH": path}
+        if sys.platform.startswith("linux"):
+            # The minimal Linux CI images need the kernel-only lookup.
+            no_ps = pathlib.Path(root) / "no-procps"
+            no_ps.mkdir()
+            stub = no_ps / "ps"
+            stub.write_text("#!/bin/sh\nexit 1\n")
+            stub.chmod(0o755)
+            env["PATH"] = str(no_ps) + os.pathsep + env["PATH"]
         for key in ("TMUX", "TMUX_PANE"):
             env.pop(key, None)
         subprocess.run([notifier, "--owner", str(owner), "--kind", "done"],
