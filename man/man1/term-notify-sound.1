@@ -22,7 +22,11 @@ sessions use the same transport.
 .PP
 If
 .I /dev/tty
-is unavailable, the helper attempts to write to the current pane TTY.
+is unavailable, the helper attempts to write to the current tmux pane TTY.
+Inside Herdr, a detached hook can instead supply
+.B \-\-owner
+to ring through the owning process's live pane TTY. Herdr decides which
+attached client receives the bell. This does not create a tmux pending mark.
 .PP
 Inside tmux, the helper also marks the pane that rang as pending with
 .BR "term-pane-mark set pending" ,
@@ -58,6 +62,8 @@ it. The fields are epoch seconds, UTC time, the route
 for the terminal,
 .B pane
 for the pane fallback,
+.B herdr
+for the Herdr owner fallback,
 .B none
 when nothing rang), the kind, the exit status, the owner, the
 .B TMUX_PANE
