@@ -907,7 +907,10 @@ notify_env TERM_NOTIFY_LOG="$call_log" TERM_NOTIFY_TTY="$tmp/no-such-dir/tty" \
 _assert_eq "notify log: a call that rang nothing logs route none" \
   'none	waiting	-	-' "$(tail -n 1 "$call_log" | cut -f3,4,7,8)"
 
-if command -v python3 >/dev/null; then
+# Herdr TUI is not a supported Android/Termux provider. That lane still
+# exercises the existing direct and tmux notifications above and below.
+if [[ ${PREFIX:-} != */com.termux/* && -z ${TERMUX_VERSION:-}${ANDROID_ROOT:-} ]] &&
+  command -v python3 >/dev/null; then
   python3 - "$ROOT/bin/term-notify-sound" "$tmp" <<'PY'
 import contextlib
 import os
