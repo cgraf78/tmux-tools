@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # term-notify-sound — Play a terminal notification sound.
 # Emits one standard bell (BEL), rendered by the terminal client. Falls back to
-# the current tmux pane's pty when /dev/tty is unavailable. Inside tmux it also
-# marks the notifying pane as pending so the tmux config can show which pane
+# the tmux pane or Herdr owner's pty when /dev/tty is unavailable. Inside
+# tmux it also marks the notifying pane so the configuration can show which pane
 # wants attention, and with --kind which kind of attention it wants.
 
 set -u
@@ -57,7 +57,7 @@ proc_name() {
   done
 }
 
-# Log fields: epoch seconds, UTC time, route (tty, pane or none), kind,
+# Log fields: epoch seconds, UTC time, route (tty, pane, herdr or none), kind,
 # exit status, owner, TMUX_PANE, the tmux server ("socket,pid" from TMUX),
 # the ancestor chain by name (nearest first) and the direct caller's command
 # line. A field with no value is "-". The caller discards its output: a
@@ -272,6 +272,37 @@ send_tty_notify() {
   printf '\a'
 }
 
+# A detached hook can inherit its Herdr context but not its controlling tty.
+# Use the live owner's tty, never the pane currently selected in another
+# client. Limit writes to an owned PTY on Linux or Darwin.
+herdr_owner_tty() {
+  local tty stat device major minor
+  local -a fields
+  [ "${HERDR_ENV:-}" = 1 ] && [ -n "${HERDR_PANE_ID:-}" ] &&
+    [ -S "${HERDR_SOCKET_PATH:-}" ] || return 1
+  [[ $owner =~ ^[1-9][0-9]*$ ]] || return 1
+  if [ -r "/proc/$owner/stat" ]; then
+    # Minimal Linux images can lack procps, and BusyBox ps cannot query an
+    # individual PID's tty. The kernel field is the controlling device,
+    # even when the owner redirects its standard file descriptors.
+    IFS= read -r stat 2>/dev/null <"/proc/$owner/stat" || return 1
+    read -r -a fields <<<"${stat##*) }"
+    device=${fields[4]:-}
+    [[ $device =~ ^[0-9]+$ ]] || return 1
+    major=$(((device >> 8) & 0xfff))
+    minor=$(((device & 0xff) | ((device >> 12) & 0xfff00)))
+    ((major >= 136 && major <= 143)) || return 1
+    tty=pts/$(((major - 136) * 256 + minor))
+  else
+    tty=$(LC_ALL=C ps -o tty= -p "$owner" 2>/dev/null) || return 1
+    tty=${tty//[[:space:]]/}
+  fi
+  [[ $tty =~ ^(pts/[0-9]+|ttys[0-9a-z]+)$ ]] || return 1
+  tty=/dev/$tty
+  [ -c "$tty" ] && [ -O "$tty" ] || return 1
+  printf '%s\n' "$tty"
+}
+
 # tmux attributes a bell to a window, never to the pane that rang it, so the
 # notifier publishes that pane itself through term-pane-mark, which owns the
 # pane-ownership rule. Prefer the copy beside this one so a checkout or
@@ -290,6 +321,10 @@ if (send_tty_notify >>"$notify_tty") 2>/dev/null; then
   # still owns it; term-pane-mark decides.
   mark_pending
   route='tty'
+elif [ "${TERM_PROGRAM:-}" = herdr ]; then
+  if pane_tty=$(herdr_owner_tty) && (send_tty_notify >>"$pane_tty") 2>/dev/null; then
+    route=herdr
+  fi
 elif [ -n "${TMUX:-}" ] && [ -n "${TMUX_PANE:-}" ]; then
   pane_tty=$(tmux display-message -t "${TMUX_PANE}" -p '#{pane_tty}' 2>/dev/null)
   # Delivered to the pane itself, so the pane is the one that rang.

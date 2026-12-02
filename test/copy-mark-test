@@ -6,6 +6,8 @@ export NO_COLOR=1
 # Fixture children must not source the live shell policy and re-add host
 # clipboard tools after this suite has deliberately restricted PATH.
 unset BASH_ENV ENV
+# This fixture supplies its own mux context, even when invoked inside Herdr.
+unset TERM_PROGRAM HERDR_ENV HERDR_PANE_ID HERDR_SOCKET_PATH
 
 TEST_DIR="$(CDPATH='' cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
 ROOT="$(cd -- "$TEST_DIR/.." && pwd -P)"
@@ -904,6 +906,72 @@ notify_env TERM_NOTIFY_LOG="$call_log" TERM_NOTIFY_TTY="$tmp/no-such-dir/tty" \
   "$ROOT/bin/term-notify-sound" --kind waiting
 _assert_eq "notify log: a call that rang nothing logs route none" \
   'none	waiting	-	-' "$(tail -n 1 "$call_log" | cut -f3,4,7,8)"
+
+# Herdr TUI is not a supported Android/Termux provider. That lane still
+# exercises the existing direct and tmux notifications above and below.
+if [[ ${PREFIX:-} != */com.termux/* && -z ${TERMUX_VERSION:-}${ANDROID_ROOT:-} ]] &&
+  command -v python3 >/dev/null; then
+  python3 - "$ROOT/bin/term-notify-sound" "$tmp" <<'PY'
+import contextlib
+import os
+import pathlib
+import pty
+import select
+import socket
+import subprocess
+import sys
+import tty
+
+notifier, root = sys.argv[1:]
+path = str(pathlib.Path(root) / "bell.sock")
+with socket.socket(socket.AF_UNIX) as server:
+    server.bind(path)
+    owner, master = pty.fork()
+    if owner == 0:
+        tty.setraw(0)
+        os.write(1, b"ready")
+        while os.read(0, 1) not in (b"", b"q"):
+            pass
+        os._exit(0)
+    try:
+        ready, _, _ = select.select([master], [], [], 5)
+        assert ready and os.read(master, 5) == b"ready"
+        log = str(pathlib.Path(root) / "herdr-bell.log")
+        env = {**os.environ, "TERM_NOTIFY_LOG": log, "TERM_NOTIFY_TTY": "/dev/tty",
+               "TERM_PROGRAM": "herdr", "HERDR_ENV": "1", "HERDR_PANE_ID": "w1:p1",
+               "HERDR_SOCKET_PATH": path}
+        if sys.platform.startswith("linux"):
+            # The minimal Linux CI images need the kernel-only lookup.
+            no_ps = pathlib.Path(root) / "no-procps"
+            no_ps.mkdir()
+            stub = no_ps / "ps"
+            stub.write_text("#!/bin/sh\nexit 1\n")
+            stub.chmod(0o755)
+            env["PATH"] = str(no_ps) + os.pathsep + env["PATH"]
+        for key in ("TMUX", "TMUX_PANE"):
+            env.pop(key, None)
+        subprocess.run([notifier, "--owner", str(owner), "--kind", "done"],
+                       env=env, start_new_session=True, check=True, timeout=5)
+        ready, _, _ = select.select([master], [], [], 2)
+        assert ready and os.read(master, 8) == b"\x07", "detached hook did not ring"
+        assert pathlib.Path(log).read_text().split("\t")[2] == "herdr"
+        cases = (
+            (str(owner), {"TERM_PROGRAM": "nvim"}),
+            (str(owner), {"HERDR_SOCKET_PATH": path + ".gone"}),
+            ("0", {}),
+        )
+        for target, override in cases:
+            subprocess.run([notifier, "--owner", target], env={**env, **override},
+                           start_new_session=True, check=True, timeout=5)
+        assert not select.select([master], [], [], 0)[0], "invalid context rang the owner"
+    finally:
+        with contextlib.suppress(OSError):
+            os.write(master, b"q")
+        os.waitpid(owner, 0)
+        os.close(master)
+PY
+  _assert_exit "notify: detached Herdr hook rings only a verified owner PTY" 0 "$?"
+fi
 
 notify_env TERM_NOTIFY_LOG="$call_log" TERM_NOTIFY_TTY="$tmp/notify-log.tty" \
   "$ROOT/bin/term-notify-sound" --kind idle 2>/dev/null
