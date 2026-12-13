@@ -345,7 +345,7 @@ disabled() { # disabled FEATURE: TMUX_PANE_TEST_DISABLE forces a feature off.
   return 1
 }
 
-is_number() { case $1 in '' | *[!0-9]*) return 1 ;; esac }
+is_number() { case $1 in '' | *[!0-9]*) return 1 ;; esac; }
 
 # --- awk library ----------------------------------------------------------------
 

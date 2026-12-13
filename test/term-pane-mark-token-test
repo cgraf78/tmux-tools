@@ -228,7 +228,7 @@ MOCK
 chmod +x "$tmp/bin/tmux"
 tmux -S "$socket" set-option -p -t "$pane" @termnav_child_attention "$old"
 STATE_REAL_TMUX=$(command -v tmux) STATE_SOCKET="$socket" STATE_PANE="$pane" \
-STATE_RENEW="$renewed" PATH="$tmp/bin:$PATH" \
+  STATE_RENEW="$renewed" PATH="$tmp/bin:$PATH" \
   "$ROOT/bin/term-pane-state" --socket "$socket" --session "\$0" --print >/dev/null
 check 'cleanup cannot erase a concurrently renewed child lease' "$renewed" \
   "$(tmux -S "$socket" show-options -pqv -t "$pane" @termnav_child_attention)"
