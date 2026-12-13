@@ -1509,7 +1509,7 @@ killpane "$sh"
 # waits at the prompt, and one landing after Enter would overwrite the echo.
 sh=$(shellpane FAKE_REDRAW=1)
 n=0
-until T capture-pane -p -t "$sh" | grep -q '(main) +$' || [ "$n" -ge 50 ]; do
+until T capture-pane -p -t "$sh" | grep '(main) +$' >/dev/null || [ "$n" -ge 50 ]; do
   n=$((n + 1))
   sleep 0.1
 done
