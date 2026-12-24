@@ -17,7 +17,7 @@ permissions:
 
 jobs:
   shell:
-    uses: cgraf78/actions/.github/workflows/shell-ci.yml@9155d2ac34ff350ae3339ed58c26f89e0d05540e
+    uses: cgraf78/actions/.github/workflows/shell-ci.yml@a7a8250a3d67e5e74cab10e2eb738d3e0cad0fe6
     with:
       # The pull request already ran macOS on the files that a merge pushes.
       macos-on-main: when-changed
@@ -36,7 +36,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Install the exact tmux floor
-        uses: cgraf78/actions/.github/actions/shell-ci-prereqs@9155d2ac34ff350ae3339ed58c26f89e0d05540e
+        uses: cgraf78/actions/.github/actions/shell-ci-prereqs@a7a8250a3d67e5e74cab10e2eb738d3e0cad0fe6
         with:
           matrix-name: Ubuntu
           profiles: python,tmux-floor-exact
@@ -184,7 +184,7 @@ jobs:
             exit 1
 
       - name: Install pinned tmux
-        uses: cgraf78/actions/.github/actions/shell-ci-prereqs@9155d2ac34ff350ae3339ed58c26f89e0d05540e
+        uses: cgraf78/actions/.github/actions/shell-ci-prereqs@a7a8250a3d67e5e74cab10e2eb738d3e0cad0fe6
         with:
           matrix-name: macOS
           profiles: tmux-pinned
@@ -228,7 +228,7 @@ jobs:
           persist-credentials: false
 
       - name: Install pinned tmux
-        uses: cgraf78/actions/.github/actions/shell-ci-prereqs@9155d2ac34ff350ae3339ed58c26f89e0d05540e
+        uses: cgraf78/actions/.github/actions/shell-ci-prereqs@a7a8250a3d67e5e74cab10e2eb738d3e0cad0fe6
         with:
           matrix-name: Ubuntu
           profiles: tmux-pinned
@@ -287,4 +287,4 @@ jobs:
       # files, so `.github/cgraf78-actions.lock` cannot be interpolated. This gate
       # verifies every unavoidable cgraf78/actions literal still matches that
       # single reviewed dependency decision.
-      - uses: cgraf78/actions/.github/actions/verify-consumer-sync@9155d2ac34ff350ae3339ed58c26f89e0d05540e
+      - uses: cgraf78/actions/.github/actions/verify-consumer-sync@a7a8250a3d67e5e74cab10e2eb738d3e0cad0fe6
