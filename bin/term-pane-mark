@@ -71,11 +71,64 @@ controlling_tty() {
 # pane can have it, so a match is stronger evidence than inherited variables.
 # Without TMUX this asks the default tmux server. Best effort: no terminal, no
 # usable ps, or no matching pane simply leaves nothing marked.
+pane_for_terminal() {
+  tmux list-panes -a -F '#{pane_tty} #{pane_id}' 2>/dev/null |
+    awk -v tty="/dev/$1" '$1 == tty { print $2; exit }'
+}
+
 pane_for_tty() {
   local tty
   tty=$(controlling_tty) || return 1
-  tmux list-panes -a -F '#{pane_tty} #{pane_id}' 2>/dev/null |
-    awk -v tty="/dev/$tty" '$1 == tty { print $2; exit }'
+  pane_for_terminal "$tty"
+}
+
+# Return whether this process provably has no controlling terminal: /proc
+# tty_nr 0, or ps reporting no tty where ps answered at all. A process with
+# a terminal of its own (an editor launched from a pane shell) is not in
+# this state, and neither is a lookup that simply failed.
+own_ctty_none() {
+  local stat tty
+  local -a fields
+  if stat=$(proc_stat self); then
+    read -r -a fields <<<"$stat"
+    case ${fields[4]:-} in
+      0) return 0 ;;
+      '' | *[!0-9]*) ;;
+      *) return 1 ;;
+    esac
+  fi
+  tty=$(ps -o tty= -p "$$" 2>/dev/null) || return 1
+  tty=${tty//[[:space:]]/}
+  case $tty in '' | '?' | '-') return 0 ;; *) return 1 ;; esac
+}
+
+# Find the pane of the nearest --owner ancestor that has a controlling
+# terminal, for an invoker that provably has none itself: a hook spawned by
+# a daemonized serve process inherits the daemon's lack of a terminal,
+# while the daemon's pane process (its parent) owns the pane tty. The
+# first tty-bearing ancestor decides, including a non-pty terminal, which
+# owns no tmux pane. Linux /proc only (TERM_PANE_MARK_PROC_ROOT may point
+# at a fixture tree); the ps path keeps the historical no-fallback.
+pane_for_owner_tty() {
+  local pid=$owner tty stat ppid='' depth=0
+  local -a fields
+  [ -n "$pid" ] || return 1
+  [ -r "${TERM_PANE_MARK_PROC_ROOT:-/proc}/self/stat" ] || return 1
+  while [ "$depth" -lt 6 ]; do
+    stat=$(proc_stat "$pid") || return 1
+    read -r -a fields <<<"$stat"
+    ppid=${fields[1]:-}
+    if [ "${fields[4]:-0}" != 0 ]; then
+      case ${fields[4]:-} in '' | *[!0-9]*) return 1 ;; esac
+      tty=$(pty_name "${fields[4]}") || return 1
+      pane_for_terminal "$tty"
+      return 0
+    fi
+    [[ $ppid =~ ^[0-9]+$ ]] && [ "$ppid" -gt 1 ] || return 1
+    pid=$ppid
+    depth=$((depth + 1))
+  done
+  return 1
 }
 
 # TMUX and TMUX_PANE leak into programs launched from a tmux shell, such as an
@@ -89,32 +142,56 @@ own_pane() {
     [ -n "${TMUX:-}" ] && [ "${TERM_PROGRAM:-}" = tmux ] || return 1
     printf '%s\n' "$TMUX_PANE"
   else
-    pane_for_tty
+    # A controlling terminal of our own decides, matched or not; only an
+    # invoker provably without one may claim the --owner ancestor's pane.
+    pane_for_tty && return 0
+    own_ctty_none || return 1
+    pane_for_owner_tty
   fi
 }
 
 # Return whether process PID runs in the foreground of PANE's terminal: its
 # process group is the terminal's foreground group. A pane's agent is its
 # terminal's foreground program, while programs it launches (a reviewer, a
-# memory classifier) inherit the pane's tmux variables but run without that
-# terminal, so only the pane's own agent may change an owned mark, whatever
-# order the agents start and stop in.
+# memory classifier) inherit the pane's tmux variables but run in a
+# background process group or a terminal of their own, so only the pane's
+# own agent may change an owned mark, whatever order the agents start and
+# stop in. --owner names that host pid by assertion (agentguard always
+# passes the agent's host pid, never a launched program's); it is not
+# authentication, which same-uid /proc access would defeat anyway.
+# A host pid with no terminal of its own (a daemonized serve process the
+# pane's agent spawned) qualifies through its nearest tty-bearing ancestor
+# within five hops, which is that foreground program; the first
+# tty-bearing ancestor decides, including a non-pty terminal, which can
+# never be the pane's foreground. The ps path keeps the historical
+# single-process rule: without /proc a tty-less owner is denied.
 in_foreground() {
-  local pid=$1 pane=$2 pane_tty stat state pgrp='' tpgid='' tty=''
+  local pid=$1 pane=$2 pane_tty stat state pgrp='' tpgid='' tty='' ppid='' depth=0
   local -a fields
   pane_tty=$(tmux display-message -t "$pane" -p '#{pane_tty}' 2>/dev/null) || return 1
   [ -n "$pane_tty" ] || return 1
   if [ -r "${TERM_PANE_MARK_PROC_ROOT:-/proc}/self/stat" ]; then
     # With /proc, a missing entry means the process is gone; skip the slow ps.
-    stat=$(proc_stat "$pid") || return 1
-    read -r -a fields <<<"$stat"
-    pgrp=${fields[2]:-}
-    tpgid=${fields[5]:-}
-    tty=$(pty_name "${fields[4]:-0}") || return 1
-  else
-    state=$(ps -o pgid= -o tpgid= -o tty= -p "$pid" 2>/dev/null) || return 1
-    read -r pgrp tpgid tty <<<"$state"
+    while [ "$depth" -lt 6 ]; do
+      stat=$(proc_stat "$pid") || return 1
+      read -r -a fields <<<"$stat"
+      ppid=${fields[1]:-}
+      if [ "${fields[4]:-0}" != 0 ]; then
+        case ${fields[4]:-} in '' | *[!0-9]*) return 1 ;; esac
+        tty=$(pty_name "${fields[4]}") || return 1
+        pgrp=${fields[2]:-}
+        tpgid=${fields[5]:-}
+        [ -n "$pgrp" ] && [ "$pgrp" = "$tpgid" ] && [ "/dev/$tty" = "$pane_tty" ]
+        return $?
+      fi
+      [[ $ppid =~ ^[0-9]+$ ]] && [ "$ppid" -gt 1 ] || return 1
+      pid=$ppid
+      depth=$((depth + 1))
+    done
+    return 1
   fi
+  state=$(ps -o pgid= -o tpgid= -o tty= -p "$pid" 2>/dev/null) || return 1
+  read -r pgrp tpgid tty <<<"$state"
   [ -n "$pgrp" ] && [ "$pgrp" = "$tpgid" ] && [ "/dev/$tty" = "$pane_tty" ]
 }
 

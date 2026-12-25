@@ -31,6 +31,32 @@ For a daemon shared by several panes that is the pane that spawned it,
 which may not be the notifying session's pane. Herdr decides which
 attached client receives the bell. This does not create a tmux pending mark.
 .PP
+Some harnesses run hooks with
+.BR TERM_PROGRAM ,
+.B HERDR_*
+and
+.B TMUX_*
+removed from the environment, while the
+.B \-\-owner
+process retains its launch environment. When the direct terminal route
+fails and
+.B \-\-owner
+is given, missing Herdr or tmux context keys are therefore filled from one
+snapshot of the owner chain's
+.I /proc
+environment on Linux: the first process, owner included, carrying any of
+the keys supplies all of them, and caller values win per key. Filled pane
+and socket values are validated before use, and a complete caller tmux
+context with
+.B TERM_PROGRAM
+empty outranks a derived Herdr one. Only same-uid processes are
+read, so a root caller derives only from root-owned processes.
+Without
+.I /proc
+no context is derived. The call log still records the caller's own
+.B TMUX_PANE
+and server, never filled values.
+.PP
 Inside tmux, the helper also marks the pane that rang as pending with
 .BR "term-pane-mark set pending" ,
 which sets the pane user option

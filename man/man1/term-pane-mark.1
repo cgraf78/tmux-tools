@@ -93,7 +93,16 @@ elsewhere, and uses the pane of the default tmux server whose pty is that termin
 process inside the pane can have it, so a terminal no pane owns, a missing
 terminal, or an unusable
 .B ps
-marks nothing.
+marks nothing. When the caller provably has no controlling terminal and
+.B \-\-owner
+is given, the pane of the nearest
+.B \-\-owner
+ancestor that has one (within five ancestors, from
+.I /proc
+on Linux) is used instead: a hook spawned by a daemonized serve process
+inherits the daemon's lack of a terminal, while the daemon's pane process
+owns the pane tty. A caller with a terminal of its own that no pane owns
+still marks nothing.
 .PP
 When the server's configuration sets
 .B @term_pane_state_publish
@@ -131,11 +140,25 @@ Programs it launches, such as a reviewer or a memory classifier, inherit the
 pane's tmux variables but run without its terminal, so with
 .B \-\-owner
 they can neither set nor clear the agent's mark, whatever order they start and
-stop in. The terminal is read from
+stop in. When
+.I pid
+has no terminal of its own, as a daemonized serve process spawned by the
+pane's agent has not, its nearest tty-bearing ancestor within five
+ancestors decides instead whether
+.I pid
+runs in the foreground. The
+first tty-bearing ancestor decides, including one whose terminal is not a
+pty.
+.B \-\\-owner
+names the agent host pid by assertion, not authentication; keeping
+launched programs from invoking marks at all is the caller's admission
+rule. The terminal is read from
 .I /proc
 on Linux, where a missing entry means the process has exited, and from
 .BR ps (1)
-elsewhere.
+elsewhere; without
+.I /proc
+a terminal-less owner is denied.
 .TP
 .BI \-\-kind " kind"
 Store
