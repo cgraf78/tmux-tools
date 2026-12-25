@@ -917,9 +917,11 @@ import os
 import pathlib
 import pty
 import select
+import signal
 import socket
 import subprocess
 import sys
+import time
 import tty
 
 notifier, root = sys.argv[1:]
@@ -927,15 +929,32 @@ path = str(pathlib.Path(root) / "bell.sock")
 with socket.socket(socket.AF_UNIX) as server:
     server.bind(path)
     owner, master = pty.fork()
+    daemon = None
     if owner == 0:
         tty.setraw(0)
-        os.write(1, b"ready")
+        daemon = os.fork()
+        if daemon == 0:
+            # A daemonized service its pane process spawned: its own
+            # session, hence no controlling terminal of its own.
+            os.setsid()
+            deadline = time.time() + 120
+            while time.time() < deadline:
+                time.sleep(1)
+            os._exit(0)
+        os.write(1, b"ready:%d\n" % daemon)
         while os.read(0, 1) not in (b"", b"q"):
             pass
         os._exit(0)
     try:
-        ready, _, _ = select.select([master], [], [], 5)
-        assert ready and os.read(master, 5) == b"ready"
+        buf = b""
+        while b"\n" not in buf:
+            ready, _, _ = select.select([master], [], [], 5)
+            assert ready, "owner never signalled ready"
+            chunk = os.read(master, 1)
+            assert chunk, "owner closed the pty before ready"
+            buf += chunk
+        assert buf.startswith(b"ready:"), buf
+        daemon = int(buf[len(b"ready:"):].strip())
         log = str(pathlib.Path(root) / "herdr-bell.log")
         env = {**os.environ, "TERM_NOTIFY_LOG": log, "TERM_NOTIFY_TTY": "/dev/tty",
                "TERM_PROGRAM": "herdr", "HERDR_ENV": "1", "HERDR_PANE_ID": "w1:p1",
@@ -955,6 +974,36 @@ with socket.socket(socket.AF_UNIX) as server:
         ready, _, _ = select.select([master], [], [], 2)
         assert ready and os.read(master, 8) == b"\x07", "detached hook did not ring"
         assert pathlib.Path(log).read_text().split("\t")[2] == "herdr"
+        # A tty-less owner (a daemonized service its pane process spawned)
+        # rings through the nearest ancestor that owns the pane tty. Wait
+        # until it really has no terminal, so the ring cannot pass through
+        # the direct path before its setsid lands.
+        def ttyless(pid):
+            try:
+                with open(f"/proc/{pid}/stat", "rb") as fh:
+                    return fh.read().rsplit(b") ", 1)[1].split()[4] == b"0"
+            except (FileNotFoundError, IndexError):
+                pass
+            try:
+                out = subprocess.check_output(
+                    ["ps", "-o", "tty=", "-p", str(pid)], text=True, timeout=5)
+            except (OSError, subprocess.SubprocessError):
+                return False
+            return out.strip() in ("?", "??", "-")
+
+        for _ in range(100):
+            if ttyless(daemon):
+                break
+            time.sleep(0.05)
+        else:
+            raise AssertionError("daemon never became tty-less")
+        subprocess.run([notifier, "--owner", str(daemon), "--kind", "done"],
+                       env=env, start_new_session=True, check=True, timeout=5)
+        ready, _, _ = select.select([master], [], [], 2)
+        assert ready and os.read(master, 8) == b"\x07", \
+            "tty-less owner did not ring through its pane ancestor"
+        last = pathlib.Path(log).read_text().strip().split("\n")[-1]
+        assert last.split("\t")[2] == "herdr"
         cases = (
             (str(owner), {"TERM_PROGRAM": "nvim"}),
             (str(owner), {"HERDR_SOCKET_PATH": path + ".gone"}),
@@ -965,6 +1014,9 @@ with socket.socket(socket.AF_UNIX) as server:
                            start_new_session=True, check=True, timeout=5)
         assert not select.select([master], [], [], 0)[0], "invalid context rang the owner"
     finally:
+        if daemon:
+            with contextlib.suppress(ProcessLookupError, PermissionError):
+                os.kill(daemon, signal.SIGKILL)
         with contextlib.suppress(OSError):
             os.write(master, b"q")
         os.waitpid(owner, 0)

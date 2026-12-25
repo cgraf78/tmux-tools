@@ -25,7 +25,10 @@ If
 is unavailable, the helper attempts to write to the current tmux pane TTY.
 Inside Herdr, a detached hook can instead supply
 .B \-\-owner
-to ring through the owning process's live pane TTY. Herdr decides which
+to ring through the owning process's live pane TTY, or, when the owner has
+no pane terminal of its own, the nearest ancestor's within five ancestors.
+For a daemon shared by several panes that is the pane that spawned it,
+which may not be the notifying session's pane. Herdr decides which
 attached client receives the bell. This does not create a tmux pending mark.
 .PP
 Inside tmux, the helper also marks the pane that rang as pending with
