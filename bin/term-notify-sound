@@ -274,33 +274,58 @@ send_tty_notify() {
 
 # A detached hook can inherit its Herdr context but not its controlling tty.
 # Use the live owner's tty, never the pane currently selected in another
-# client. Limit writes to an owned PTY on Linux or Darwin.
+# client. An owner with no pane terminal of its own (no controlling
+# terminal, or one that is not a PTY: a daemonized service its pane process
+# spawned, such as a shared agent server) rings through the nearest
+# ancestor that owns one: ancestry is the pane's own process tree, and a
+# reparented daemon's chain ends at init with no tty found. For a daemon
+# shared by several panes this reaches the pane that spawned it, which may
+# not be the notifying session's pane. Limit writes to an owned PTY on
+# Linux or Darwin.
 herdr_owner_tty() {
-  local tty stat device major minor
+  local tty stat device major minor pid=$owner ppid depth=0
   local -a fields
   [ "${HERDR_ENV:-}" = 1 ] && [ -n "${HERDR_PANE_ID:-}" ] &&
     [ -S "${HERDR_SOCKET_PATH:-}" ] || return 1
   [[ $owner =~ ^[1-9][0-9]*$ ]] || return 1
-  if [ -r "/proc/$owner/stat" ]; then
-    # Minimal Linux images can lack procps, and BusyBox ps cannot query an
-    # individual PID's tty. The kernel field is the controlling device,
-    # even when the owner redirects its standard file descriptors.
-    IFS= read -r stat 2>/dev/null <"/proc/$owner/stat" || return 1
-    read -r -a fields <<<"${stat##*) }"
-    device=${fields[4]:-}
-    [[ $device =~ ^[0-9]+$ ]] || return 1
-    major=$(((device >> 8) & 0xfff))
-    minor=$(((device & 0xff) | ((device >> 12) & 0xfff00)))
-    ((major >= 136 && major <= 143)) || return 1
-    tty=pts/$(((major - 136) * 256 + minor))
-  else
-    tty=$(LC_ALL=C ps -o tty= -p "$owner" 2>/dev/null) || return 1
-    tty=${tty//[[:space:]]/}
-  fi
-  [[ $tty =~ ^(pts/[0-9]+|ttys[0-9a-z]+)$ ]] || return 1
-  tty=/dev/$tty
-  [ -c "$tty" ] && [ -O "$tty" ] || return 1
-  printf '%s\n' "$tty"
+  while [ "$depth" -lt 6 ]; do
+    ppid=''
+    tty=''
+    if [ -r "/proc/$pid/stat" ]; then
+      # Minimal Linux images can lack procps, and BusyBox ps cannot query an
+      # individual PID's tty. The kernel field is the controlling device,
+      # even when the process redirects its standard file descriptors.
+      IFS= read -r stat 2>/dev/null <"/proc/$pid/stat" || return 1
+      read -r -a fields <<<"${stat##*) }"
+      ppid=${fields[1]:-}
+      device=${fields[4]:-}
+      if [[ $device =~ ^[0-9]+$ ]]; then
+        major=$(((device >> 8) & 0xfff))
+        minor=$(((device & 0xff) | ((device >> 12) & 0xfff00)))
+        if ((major >= 136 && major <= 143)); then
+          tty=pts/$(((major - 136) * 256 + minor))
+        fi
+      fi
+    else
+      tty=$(LC_ALL=C ps -o tty= -p "$pid" 2>/dev/null) || return 1
+      tty=${tty//[[:space:]]/}
+    fi
+    if [[ $tty =~ ^(pts/[0-9]+|ttys[0-9a-z]+)$ ]]; then
+      [ -c "/dev/$tty" ] && [ -O "/dev/$tty" ] || return 1
+      printf '%s\n' "/dev/$tty"
+      return 0
+    fi
+    # Only a candidate with no usable tty needs its parent; the /proc
+    # branch already has it from the same stat snapshot.
+    if [ -z "$ppid" ]; then
+      ppid=$(LC_ALL=C ps -o ppid= -p "$pid" 2>/dev/null) || return 1
+      ppid=${ppid//[[:space:]]/}
+    fi
+    [[ $ppid =~ ^[0-9]+$ ]] && [ "$ppid" -gt 1 ] || return 1
+    pid=$ppid
+    depth=$((depth + 1))
+  done
+  return 1
 }
 
 # tmux attributes a bell to a window, never to the pane that rang it, so the
