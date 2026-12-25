@@ -546,6 +546,8 @@ cat >"$mock_bin/tmux" <<'EOF'
 #!/usr/bin/env bash
 case "$1" in
   display-message)
+    [[ -z ${TMUX_CALL_LOG:-} ]] || printf '%s\n' "$*" >>"$TMUX_CALL_LOG"
+    [[ -z ${TMUX_ENV_LOG:-} ]] || printf '%s\n' "${TMUX:-}" >>"$TMUX_ENV_LOG"
     if [[ "${2:-}" == "-p" && "${3:-}" == "#{client_termtype}" ]]; then
       printf '%s\n' "$TMUX_CLIENT_TERMTYPE"
     elif [[ "${2:-}" == "-t" && "${4:-}" == "-p" && "${5:-}" == "#{pane_tty}" ]]; then
@@ -555,6 +557,7 @@ case "$1" in
     fi
     ;;
   set-option | if-shell)
+    [[ -z ${TMUX_ENV_LOG:-} ]] || printf '%s\n' "${TMUX:-}" >>"$TMUX_ENV_LOG"
     # A mark change ends with its republish request; log the two apart so
     # mark assertions stay about the mark.
     command=$*
@@ -918,6 +921,7 @@ import pathlib
 import pty
 import select
 import signal
+import shutil
 import socket
 import subprocess
 import sys
@@ -928,20 +932,60 @@ notifier, root = sys.argv[1:]
 path = str(pathlib.Path(root) / "bell.sock")
 with socket.socket(socket.AF_UNIX) as server:
     server.bind(path)
+    # The pane owner's own environment carries a complete Herdr set, as a
+    # real pane shell's does; single-source derivation must not reach it
+    # past a nearer snapshot source.
+    os.environ.update({"HERDR_ENV": "1", "HERDR_PANE_ID": "w1:p1",
+                       "HERDR_SOCKET_PATH": path, "TERM_PROGRAM": "herdr"})
     owner, master = pty.fork()
-    daemon = None
+    daemon = daemon_other = daemon_empty = daemon_tmux = daemon_tmux_bad = None
     if owner == 0:
         tty.setraw(0)
-        daemon = os.fork()
-        if daemon == 0:
-            # A daemonized service its pane process spawned: its own
-            # session, hence no controlling terminal of its own.
-            os.setsid()
-            deadline = time.time() + 120
-            while time.time() < deadline:
-                time.sleep(1)
-            os._exit(0)
-        os.write(1, b"ready:%d\n" % daemon)
+
+        def sleeper(extra_env, script=None):
+            # A daemonized service its pane process spawned, exec'd with a
+            # controlled environment: its own session, hence no
+            # controlling terminal of its own, and /proc environ is the
+            # exec env, not whatever this process later mutates.
+            pid = os.fork()
+            if pid == 0:
+                os.setsid()
+                env = {k: v for k, v in os.environ.items()
+                       if k not in ("HERDR_ENV", "HERDR_PANE_ID",
+                                    "HERDR_SOCKET_PATH", "TERM_PROGRAM",
+                                    "TMUX", "TMUX_PANE")}
+                env.update(extra_env)
+                os.execve(sys.executable,
+                          [sys.executable, "-c",
+                           script or "import time; time.sleep(120)"],
+                          env)
+            return pid
+
+        herdr_env = {"HERDR_ENV": "1", "HERDR_PANE_ID": "w1:p1",
+                     "HERDR_SOCKET_PATH": path}
+        # daemon forks daemon_empty: an exec'd child whose environ has a
+        # present-but-empty TERM_PROGRAM, so its parent daemon is a
+        # genuine complete Herdr ancestor /proc cannot skip past.
+        daemon_script = (
+            "import os,pathlib,sys,time\n"
+            "pid=os.fork()\n"
+            "if pid==0:\n"
+            " env=dict(os.environ); env['TERM_PROGRAM']=''\n"
+            " os.execve(sys.executable,[sys.executable,'-c',"
+            "'import time; time.sleep(120)'],env)\n"
+            f"pathlib.Path({root!r},'daemon-empty.pid').write_text(str(pid))\n"
+            "time.sleep(120)\n"
+        )
+        daemon = sleeper({**herdr_env, "TERM_PROGRAM": "herdr"},
+                         script=daemon_script)
+        daemon_other = sleeper({**herdr_env, "TERM_PROGRAM": "other"})
+        daemon_tmux = sleeper({"TMUX": "/tmp/tmux-test,4242,0",
+                               "TMUX_PANE": "%99", "TERM_PROGRAM": "tmux"})
+        daemon_tmux_bad = sleeper({"TMUX": "/tmp/tmux-test,4242,0",
+                                   "TMUX_PANE": "evil:99",
+                                   "TERM_PROGRAM": "tmux"})
+        os.write(1, b"ready:%d:%d:%d:%d\n" % (daemon, daemon_other,
+                                              daemon_tmux, daemon_tmux_bad))
         while os.read(0, 1) not in (b"", b"q"):
             pass
         os._exit(0)
@@ -954,7 +998,15 @@ with socket.socket(socket.AF_UNIX) as server:
             assert chunk, "owner closed the pty before ready"
             buf += chunk
         assert buf.startswith(b"ready:"), buf
-        daemon = int(buf[len(b"ready:"):].strip())
+        ready_parts = buf[len(b"ready:"):].strip().split(b":")
+        (daemon, daemon_other, daemon_tmux,
+         daemon_tmux_bad) = (int(p) for p in ready_parts)
+        empty_pid = pathlib.Path(root) / "daemon-empty.pid"
+        for _ in range(100):
+            if empty_pid.exists():
+                break
+            time.sleep(0.05)
+        daemon_empty = int(empty_pid.read_text())
         log = str(pathlib.Path(root) / "herdr-bell.log")
         env = {**os.environ, "TERM_NOTIFY_LOG": log, "TERM_NOTIFY_TTY": "/dev/tty",
                "TERM_PROGRAM": "herdr", "HERDR_ENV": "1", "HERDR_PANE_ID": "w1:p1",
@@ -1004,6 +1056,152 @@ with socket.socket(socket.AF_UNIX) as server:
             "tty-less owner did not ring through its pane ancestor"
         last = pathlib.Path(log).read_text().strip().split("\n")[-1]
         assert last.split("\t")[2] == "herdr"
+
+        def last_route():
+            return pathlib.Path(log).read_text().strip().split("\n")[-1].split("\t")
+
+        def no_bell():
+            assert not select.select([master], [], [], 0)[0], "unexpected bell"
+
+        def wait_execd(pid):
+            for _ in range(100):
+                try:
+                    with open(f"/proc/{pid}/cmdline", "rb") as fh:
+                        if b"time.sleep(120)" in fh.read():
+                            return
+                except (FileNotFoundError, PermissionError):
+                    try:
+                        out = subprocess.check_output(
+                            ["ps", "-o", "args=", "-p", str(pid)],
+                            text=True, timeout=5)
+                        if "time.sleep(120)" in out:
+                            return
+                    except (OSError, subprocess.SubprocessError):
+                        pass
+                time.sleep(0.05)
+            raise AssertionError(f"daemon {pid} never exec'd")
+
+        for pid in (daemon, daemon_other, daemon_empty, daemon_tmux,
+                    daemon_tmux_bad):
+            wait_execd(pid)
+        stripped = {k: v for k, v in env.items()
+                    if k not in ("HERDR_ENV", "HERDR_PANE_ID",
+                                 "HERDR_SOCKET_PATH", "TERM_PROGRAM")}
+        # A stripped caller derives Herdr context from the owner's
+        # environ (Linux /proc only); the log keeps the caller's own
+        # (empty) tmux fields.
+        if sys.platform.startswith("linux"):
+            subprocess.run([notifier, "--owner", str(daemon), "--kind", "done"],
+                           env=stripped, start_new_session=True, check=True,
+                           timeout=5)
+            ready, _, _ = select.select([master], [], [], 2)
+            assert ready and os.read(master, 8) == b"\x07", \
+                "stripped caller did not derive Herdr context"
+            fields = last_route()
+            assert fields[2] == "herdr" and fields[6] == "-" and fields[7] == "-", fields
+        # The direct tty route wins without deriving anything.
+        direct = pathlib.Path(root) / "direct.tty"
+        subprocess.run([notifier, "--owner", str(daemon), "--kind", "done"],
+                       env={**stripped, "TERM_NOTIFY_TTY": str(direct)},
+                       start_new_session=True, check=True, timeout=5)
+        assert direct.read_bytes() == b"\x07"
+        assert last_route()[2] == "tty"
+        no_bell()
+        # Caller values that are present are never filled over.
+        conflict = {**stripped, "TERM_PROGRAM": "vscode", "HERDR_ENV": "1",
+                    "HERDR_PANE_ID": "w1:p1",
+                    "HERDR_SOCKET_PATH": path + ".gone"}
+        subprocess.run([notifier, "--owner", str(daemon), "--kind", "done"],
+                       env=conflict, start_new_session=True, check=True,
+                       timeout=5)
+        no_bell()
+        assert last_route()[2] == "none"
+        # A derived TERM_PROGRAM other than herdr does not ring Herdr.
+        subprocess.run([notifier, "--owner", str(daemon_other), "--kind", "done"],
+                       env=stripped, start_new_session=True, check=True,
+                       timeout=5)
+        no_bell()
+        assert last_route()[2] == "none"
+        # A present-but-empty owner TERM_PROGRAM is the single snapshot
+        # source; the complete ancestor set beyond it is not reached.
+        subprocess.run([notifier, "--owner", str(daemon_empty), "--kind", "done"],
+                       env=stripped, start_new_session=True, check=True,
+                       timeout=5)
+        no_bell()
+        assert last_route()[2] == "none"
+        # Defined unconditionally: the crafted-pane and caller-tmux cases
+        # below reuse tmux_env on platforms without derivation too.
+        mock_bin = str(pathlib.Path(root) / "bin")
+        tmux_tty = pathlib.Path(root) / "tmux-derived.tty"
+        tmux_env = {**stripped, "TMUX_PANE_TTY": str(tmux_tty),
+                    "TMUX_CALL_LOG": str(pathlib.Path(root) / "tmux-call.log"),
+                    "TMUX_ENV_LOG": str(pathlib.Path(root) / "tmux-env.log"),
+                    "PATH": mock_bin + os.pathsep + stripped["PATH"]}
+        if sys.platform.startswith("linux"):
+            # A stripped caller derives tmux context from the owner's
+            # environ, and only that server reaches tmux and the marker.
+            mock_bin = str(pathlib.Path(root) / "bin")
+            tmux_tty = pathlib.Path(root) / "tmux-derived.tty"
+            tmux_env = {**stripped, "TMUX_PANE_TTY": str(tmux_tty),
+                        "TMUX_CALL_LOG": str(pathlib.Path(root) / "tmux-call.log"),
+                        "TMUX_ENV_LOG": str(pathlib.Path(root) / "tmux-env.log"),
+                        "PATH": mock_bin + os.pathsep + stripped["PATH"]}
+            subprocess.run([notifier, "--owner", str(daemon_tmux), "--kind", "done"],
+                           env=tmux_env, start_new_session=True, check=True,
+                           timeout=5)
+            assert tmux_tty.read_bytes() == b"\x07"
+            fields = last_route()
+            assert fields[2] == "pane" and fields[6] == "-" and fields[7] == "-", fields
+            assert "-t %99" in pathlib.Path(root, "tmux-call.log").read_text()
+            assert set(pathlib.Path(root, "tmux-env.log").read_text().splitlines()) == \
+                {"/tmp/tmux-test,4242,0"}
+            # The marker beside a copied notifier inherits only the derived
+            # TMUX server, not the derived pane or terminal program.
+            pair = pathlib.Path(root) / "pair-notify"
+            pair.mkdir()
+            shutil.copy(notifier, pair / "term-notify-sound")
+            marker = pair / "term-pane-mark"
+            marker.write_text(
+                "#!/usr/bin/env bash\n"
+                "printf 'TMUX=%s\\nTMUX_PANE=%s\\nTERM_PROGRAM=%s\\n' "
+                "\"${TMUX:-}\" \"${TMUX_PANE:-}\" \"${TERM_PROGRAM:-}\" "
+                ">>\"$MARKER_ENV_LOG\"\n")
+            marker.chmod(0o755)
+            marker_log = str(pathlib.Path(root) / "marker-env.log")
+            subprocess.run([str(pair / "term-notify-sound"), "--owner",
+                            str(daemon_tmux), "--kind", "done"],
+                           env={**tmux_env, "MARKER_ENV_LOG": marker_log,
+                                "TMUX_PANE_TTY": str(pathlib.Path(root) / "tmux-derived2.tty")},
+                           start_new_session=True, check=True, timeout=5)
+            assert pathlib.Path(marker_log).read_text() == \
+                "TMUX=/tmp/tmux-test,4242,0\nTMUX_PANE=\nTERM_PROGRAM=\n"
+        # A crafted derived TMUX_PANE is rejected before tmux sees it.
+        bad_tty = pathlib.Path(root) / "tmux-bad.tty"
+        bad_call = pathlib.Path(root) / "tmux-bad-call.log"
+        bad = subprocess.run(
+            [notifier, "--owner", str(daemon_tmux_bad), "--kind", "done"],
+            env={**tmux_env, "TMUX_PANE_TTY": str(bad_tty),
+                 "TMUX_CALL_LOG": str(bad_call),
+                 "TMUX_ENV_LOG": str(pathlib.Path(root) / "tmux-bad-env.log")},
+            start_new_session=True, check=True, timeout=5,
+            capture_output=True)
+        assert bad.stderr == b"" and bad.stdout == b""
+        assert not bad_tty.exists()
+        assert not bad_call.exists() or "evil" not in bad_call.read_text()
+        assert last_route()[2] == "none"
+        # A complete caller tmux context beats a derived Herdr one.
+        ct_tty = pathlib.Path(root) / "tmux-caller.tty"
+        ct_env = {**tmux_env, "TMUX": "/tmp/tmux-test,777,0",
+                  "TMUX_PANE": "%8", "TMUX_PANE_TTY": str(ct_tty),
+                  "TMUX_CALL_LOG": str(pathlib.Path(root) / "tmux-ct-call.log"),
+                  "TMUX_ENV_LOG": str(pathlib.Path(root) / "tmux-ct-env.log")}
+        subprocess.run([notifier, "--owner", str(daemon), "--kind", "done"],
+                       env=ct_env, start_new_session=True, check=True,
+                       timeout=5)
+        assert ct_tty.read_bytes() == b"\x07"
+        assert last_route()[2] == "pane"
+        assert set(pathlib.Path(root, "tmux-ct-env.log").read_text().splitlines()) == \
+            {"/tmp/tmux-test,777,0"}
         cases = (
             (str(owner), {"TERM_PROGRAM": "nvim"}),
             (str(owner), {"HERDR_SOCKET_PATH": path + ".gone"}),
@@ -1014,9 +1212,11 @@ with socket.socket(socket.AF_UNIX) as server:
                            start_new_session=True, check=True, timeout=5)
         assert not select.select([master], [], [], 0)[0], "invalid context rang the owner"
     finally:
-        if daemon:
-            with contextlib.suppress(ProcessLookupError, PermissionError):
-                os.kill(daemon, signal.SIGKILL)
+        for pid in (daemon, daemon_other, daemon_empty, daemon_tmux,
+                    daemon_tmux_bad):
+            if pid:
+                with contextlib.suppress(ProcessLookupError, PermissionError):
+                    os.kill(pid, signal.SIGKILL)
         with contextlib.suppress(OSError):
             os.write(master, b"q")
         os.waitpid(owner, 0)
@@ -1416,15 +1616,34 @@ done
 owner_root="$tmp/owner-proc"
 mkdir -p "$owner_root/self"
 printf '1 (test) S 1 1 1 0 -1 0\n' >"$owner_root/self/stat"
-write_owner() { # write_owner PID PGRP TTY_NR TPGID
+write_owner() { # write_owner PID PGRP TTY_NR TPGID [PPID]
   mkdir -p "$owner_root/$1"
-  printf '%s (agent (x)) S 1 %s %s %s %s 0\n' "$1" "$2" "$2" "$3" "$4" \
+  printf '%s (agent (x)) S %s %s %s %s %s 0\n' "$1" "${5:-1}" "$2" "$2" "$3" "$4" \
     >"$owner_root/$1/stat"
 }
-write_owner 4242 4242 34825 4242 # foreground of pts/9
-write_owner 4243 4243 34825 4300 # background group on pts/9
-write_owner 4244 4244 0 -1       # no terminal: a nested agent
-write_owner 4245 4245 34826 4245 # foreground of another pty, pts/10
+write_owner 4242 4242 34825 4242     # foreground of pts/9
+write_owner 4243 4243 34825 4300     # background group on pts/9
+write_owner 4244 4244 0 -1           # no terminal: a nested agent
+write_owner 4245 4245 34826 4245     # foreground of another pty, pts/10
+write_owner 4247 4247 0 -1 4242      # tty-less serve, foreground parent
+write_owner 4248 4248 0 -1 4243      # tty-less, background parent
+write_owner 4249 4249 0 -1 4245      # tty-less, parent foreground of another tty
+write_owner 4250 4250 0 -1 4247      # tty-less grandchild, foreground grandparent
+write_owner 4251 4251 1025 4251 4242 # console terminal parent, foreground grandparent
+write_owner 4252 4252 0 -1 4251      # tty-less under the console parent: stops there
+write_owner 4265 4265 0 -1 4266      # a ppid cycle among tty-less owners
+write_owner 4266 4266 0 -1 4265
+write_owner 4253 4253 0 -1 4254 # five tty-less ancestors then foreground 4242:
+write_owner 4254 4254 0 -1 4255 # owner plus five ancestors reaches it
+write_owner 4255 4255 0 -1 4256
+write_owner 4256 4256 0 -1 4257
+write_owner 4257 4257 0 -1 4242
+write_owner 4259 4259 0 -1 4260 # six tty-less ancestors then foreground 4242:
+write_owner 4260 4260 0 -1 4261 # beyond the bound, denied
+write_owner 4261 4261 0 -1 4262
+write_owner 4262 4262 0 -1 4263
+write_owner 4263 4263 0 -1 4264
+write_owner 4264 4264 0 -1 4242
 owner_index=0
 # assert_owned DESCRIPTION EXPECTED-LOG ARGS... runs with PS_STATE set, so a
 # result that ignored /proc would show.
@@ -1474,6 +1693,27 @@ assert_owned "the foreground owner clears its sticky mark" \
   'if-shell -F -t %40 #{==:#{@term_notify_pending},waiting} set-option -pu -t %40 @term_notify_pending ; set-option -pu -t %40 @term_notify_exit_status ' \
   clear pending --if waiting --owner 4242
 
+busy40='set-option -pu -t %40 @term_busy_token ; set-option -p -t %40 @term_busy 1 ; set-option -pF -t %40 @term_busy_seq #{e|+:#{?@term_busy_seq,#{@term_busy_seq},0},1}'
+assert_owned "a tty-less owner with a foreground parent sets it" "$busy40" \
+  set busy --owner 4247
+assert_owned "a tty-less owner with a background parent cannot set it" '' \
+  set busy --owner 4248
+assert_owned "a tty-less owner under another terminal's foreground cannot set it" '' \
+  set busy --owner 4249
+assert_owned "a tty-less grandchild reaches a foreground grandparent" "$busy40" \
+  set busy --owner 4250
+assert_owned "a tty-less owner stops at a non-pty ancestor" '' \
+  set busy --owner 4252
+assert_owned "a tty-less owner at the five-ancestor bound reaches foreground" "$busy40" \
+  set busy --owner 4253
+assert_owned "a tty-less owner beyond the five-ancestor bound is denied" '' \
+  set busy --owner 4259
+assert_owned "a ppid cycle among tty-less owners is denied" '' \
+  set busy --owner 4265
+assert_owned "reset follows the tty-less owner ancestor rule" \
+  'set-option -pu -t %40 @term_busy ; set-option -pu -t %40 @term_busy_token ; if-shell -F -t %40 #{||:#{==:#{@term_notify_pending},waiting},#{==:#{@term_notify_pending},blocked}} set-option -pu -t %40 @term_notify_pending ; set-option -pu -t %40 @term_notify_exit_status ' \
+  reset busy --owner 4247
+
 # Without /proc, ps reports the process group, foreground group, and terminal.
 for case in '4242 4242 pts/9=set-option -pu -t %40 @term_busy_token ; set-option -p -t %40 @term_busy 1 ; set-option -pF -t %40 @term_busy_seq #{e|+:#{?@term_busy_seq,#{@term_busy_seq},0},1}=foreground' \
   '4242 4300 pts/9==background' '4242 4242 pts/10==another terminal' \
@@ -1521,6 +1761,48 @@ env -u TMUX -u TMUX_PANE -u TERM_PROGRAM TERM_PANE_MARK_PROC_ROOT="$proc_root" \
   "$ROOT/bin/term-pane-mark" set busy
 _assert_file_missing "mark: /proc without a terminal marks nothing" \
   "$tmp/mark-proc-none.log"
+
+# Provably no controlling terminal of our own (self tty_nr 0 above) with
+# --owner: the nearest tty-bearing owner ancestor's pane is used, and the
+# foreground rule still decides there. pts/7 is 34823.
+mkdir -p "$proc_root/4242" "$proc_root/4243" "$proc_root/4247"
+printf '4242 (agent) S 123 4242 4242 34823 4242 0\n' >"$proc_root/4242/stat"
+printf '4243 (agent) S 123 4243 4243 34823 4300 0\n' >"$proc_root/4243/stat"
+printf '4247 (serve) S 4242 4247 4247 0 -1 0\n' >"$proc_root/4247/stat"
+env -u TMUX -u TMUX_PANE -u TERM_PROGRAM TERM_PANE_MARK_PROC_ROOT="$proc_root" \
+  TMUX_SET_LOG="$tmp/mark-owner-pane.log" TMUX_PANES="$proc_panes" \
+  TMUX_PANE_TTY=/dev/pts/7 PATH="$mock_bin:$PATH" \
+  "$ROOT/bin/term-pane-mark" set busy --owner 4247
+_assert_file_content "mark: tty-less caller takes the owner ancestor's pane" \
+  'set-option -pu -t %7 @term_busy_token ; set-option -p -t %7 @term_busy 1 ; set-option -pF -t %7 @term_busy_seq #{e|+:#{?@term_busy_seq,#{@term_busy_seq},0},1}' \
+  "$tmp/mark-owner-pane.log"
+env -u TMUX -u TMUX_PANE -u TERM_PROGRAM TERM_PANE_MARK_PROC_ROOT="$proc_root" \
+  TMUX_SET_LOG="$tmp/mark-owner-pane-bg.log" TMUX_PANES="$proc_panes" \
+  TMUX_PANE_TTY=/dev/pts/7 PATH="$mock_bin:$PATH" \
+  "$ROOT/bin/term-pane-mark" set busy --owner 4243
+_assert_file_missing "mark: owner ancestor pane still follows the foreground rule" \
+  "$tmp/mark-owner-pane-bg.log"
+
+# A caller with a terminal of its own that no pane owns (an editor)
+# decides by that terminal: the owner ancestor's pane is not claimed.
+printf '123 (agent) S 1 123 123 34825 123 0\n' >"$proc_root/self/stat"
+env -u TMUX -u TMUX_PANE -u TERM_PROGRAM TERM_PANE_MARK_PROC_ROOT="$proc_root" \
+  TMUX_SET_LOG="$tmp/mark-owner-pane-editor.log" TMUX_PANES="$proc_panes" \
+  TMUX_PANE_TTY=/dev/pts/7 PATH="$mock_bin:$PATH" \
+  "$ROOT/bin/term-pane-mark" set busy --owner 4247
+_assert_file_missing "mark: own unmatched terminal never falls back to the owner pane" \
+  "$tmp/mark-owner-pane-editor.log"
+
+# With TMUX_PANE present the variables decide: a leaked pane is denied
+# even when an owner ancestor is foreground on the real pane.
+printf '123 (agent) S 1 123 123 0 -1 0\n' >"$proc_root/self/stat"
+TMUX=/tmp/tmux-test TMUX_PANE=%21 TERM_PROGRAM=vscode \
+  TMUX_SET_LOG="$tmp/mark-owner-pane-leaked.log" TMUX_PANES="$proc_panes" \
+  TMUX_PANE_TTY=/dev/pts/7 TERM_PANE_MARK_PROC_ROOT="$proc_root" \
+  PATH="$mock_bin:$PATH" \
+  "$ROOT/bin/term-pane-mark" set busy --owner 4247
+_assert_file_missing "mark: leaked TMUX_PANE present denies despite owner ancestor" \
+  "$tmp/mark-owner-pane-leaked.log"
 
 # A terminal that is not a pty (a virtual console) falls back to ps.
 printf '123 (agent) S 1 123 123 1025 123 0\n' >"$proc_root/self/stat"

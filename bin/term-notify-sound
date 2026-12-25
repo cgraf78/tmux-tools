@@ -272,6 +272,219 @@ send_tty_notify() {
   printf '\a'
 }
 
+# Effective notification context: the caller's environment first, then (only
+# when a route needs a key the caller lacks) one snapshot of the --owner
+# chain's /proc environ. Some harnesses (muse) run hooks with TERM_PROGRAM,
+# HERDR_* and TMUX_* stripped, while the owner daemon they pass retains its
+# launch environment. Derivation is lazy (reached only after the direct tty
+# route fails), requested only with --owner, Linux-only, and fail-closed:
+# any doubt leaves the key absent and the route silent none, never an
+# error. One process supplies the whole snapshot (the first in the chain
+# carrying any allowlisted key) so keys never mix across processes; caller
+# non-empty values win per key over the snapshot. Filled values are
+# validated before use; caller values keep their existing laxness.
+# Effective values live in _ctx_* variables: the process environment (and
+# thus log_call's caller fields) keeps the caller's originals, except the
+# tmux prefix env the tmux branch passes explicitly to its children.
+_ctx_term_program=${TERM_PROGRAM:-}
+_ctx_herdr_env=${HERDR_ENV:-}
+_ctx_herdr_pane_id=${HERDR_PANE_ID:-}
+_ctx_herdr_socket_path=${HERDR_SOCKET_PATH:-}
+_ctx_tmux=${TMUX:-}
+_ctx_tmux_pane=${TMUX_PANE:-}
+_ctx_snap_done=''
+_snap_found=''
+_snap_term_program=''
+_snap_herdr_env=''
+_snap_herdr_pane_id=''
+_snap_herdr_socket_path=''
+_snap_tmux=''
+_snap_tmux_pane=''
+_ctx_socket_derived=''
+_mark_tmux=''
+
+# Return whether snapshot value $2 for allowlisted key $1 is safe to use as
+# a tmux/herdr target. Caller-supplied values never pass through here.
+_ctx_value_ok() {
+  case "$2" in *[[:cntrl:]]*) return 1 ;; esac
+  case "$1" in
+    TMUX_PANE) [[ $2 =~ ^%[0-9]+$ ]] ;;
+    TMUX) [[ $2 =~ ^/[^:,]+,[0-9]+,[0-9]+$ ]] ;;
+    HERDR_SOCKET_PATH) [[ $2 == /* ]] ;;
+    HERDR_PANE_ID) [[ $2 =~ ^[A-Za-z0-9:._-]+$ ]] ;;
+    *) [ -n "$2" ] ;;
+  esac
+}
+
+# Scan one process's environ into _snap_* (first occurrence per key wins,
+# matching getenv). Presence of any allowlisted key marks _snap_found,
+# even with an empty or invalid value: that process is the single
+# snapshot source and farther ancestors are not consulted for other keys.
+_ctx_scan_environ() {
+  local pid=$1 entry key
+  local has_term='' has_herdr_env='' has_pane='' has_socket='' has_tmux='' has_tmux_pane=''
+  while IFS= read -r -d '' entry || [ -n "$entry" ]; do
+    case "$entry" in
+      TERM_PROGRAM=*) key=TERM_PROGRAM ;;
+      HERDR_ENV=*) key=HERDR_ENV ;;
+      HERDR_PANE_ID=*) key=HERDR_PANE_ID ;;
+      HERDR_SOCKET_PATH=*) key=HERDR_SOCKET_PATH ;;
+      TMUX_PANE=*) key=TMUX_PANE ;;
+      TMUX=*) key=TMUX ;;
+      *) continue ;;
+    esac
+    _snap_found=1
+    case "$key" in
+      TERM_PROGRAM)
+        [ -n "$has_term" ] || {
+          has_term=1
+          _snap_term_program=${entry#TERM_PROGRAM=}
+        }
+        ;;
+      HERDR_ENV)
+        [ -n "$has_herdr_env" ] || {
+          has_herdr_env=1
+          _snap_herdr_env=${entry#HERDR_ENV=}
+        }
+        ;;
+      HERDR_PANE_ID)
+        [ -n "$has_pane" ] || {
+          has_pane=1
+          _snap_herdr_pane_id=${entry#HERDR_PANE_ID=}
+        }
+        ;;
+      HERDR_SOCKET_PATH)
+        [ -n "$has_socket" ] || {
+          has_socket=1
+          _snap_herdr_socket_path=${entry#HERDR_SOCKET_PATH=}
+        }
+        ;;
+      TMUX)
+        [ -n "$has_tmux" ] || {
+          has_tmux=1
+          _snap_tmux=${entry#TMUX=}
+        }
+        ;;
+      TMUX_PANE)
+        [ -n "$has_tmux_pane" ] || {
+          has_tmux_pane=1
+          _snap_tmux_pane=${entry#TMUX_PANE=}
+        }
+        ;;
+    esac
+  done 2>/dev/null <"/proc/$pid/environ"
+  # Invalid filled values become absent; the snapshot source still stands.
+  [ -z "$has_term" ] || _ctx_value_ok TERM_PROGRAM "$_snap_term_program" || _snap_term_program=''
+  [ -z "$has_herdr_env" ] || _ctx_value_ok HERDR_ENV "$_snap_herdr_env" || _snap_herdr_env=''
+  [ -z "$has_pane" ] || _ctx_value_ok HERDR_PANE_ID "$_snap_herdr_pane_id" || _snap_herdr_pane_id=''
+  [ -z "$has_socket" ] || _ctx_value_ok HERDR_SOCKET_PATH "$_snap_herdr_socket_path" || _snap_herdr_socket_path=''
+  [ -z "$has_tmux" ] || _ctx_value_ok TMUX "$_snap_tmux" || _snap_tmux=''
+  [ -z "$has_tmux_pane" ] || _ctx_value_ok TMUX_PANE "$_snap_tmux_pane" || _snap_tmux_pane=''
+}
+
+# Discard a snapshot wholesale: clearing only _snap_found would leave
+# scanned values live for the fillers to copy.
+_ctx_snap_clear() {
+  _snap_found=''
+  _snap_term_program=''
+  _snap_herdr_env=''
+  _snap_herdr_pane_id=''
+  _snap_herdr_socket_path=''
+  _snap_tmux=''
+  _snap_tmux_pane=''
+}
+
+# Fill _snap_* from the first process in the --owner chain (owner plus five
+# ancestors at most) whose environ carries an allowlisted key, stopping
+# after that snapshot, at a tty-bearing ancestor (a pane boundary), or at
+# init. Only same-uid processes are read, and the process identity
+# (stat starttime) is re-checked after the scan so a pid reused mid-scan
+# discards the snapshot instead of trusting a stranger's environment.
+_ctx_snapshot() {
+  [ -z "$_ctx_snap_done" ] || return 0
+  _ctx_snap_done=1
+  _snap_found=''
+  [[ $owner =~ ^[1-9][0-9]*$ ]] || return 0
+  local pid=$owner ppid='' tty_nr='' stat='' line='' uid='' starttime='' depth=0
+  local -a fields
+  while [ "$depth" -lt 6 ]; do
+    [ -f "/proc/$pid/stat" ] && [ -f "/proc/$pid/environ" ] &&
+      [ -f "/proc/$pid/status" ] || break
+    IFS= read -r stat 2>/dev/null <"/proc/$pid/stat" || break
+    read -r -a fields <<<"${stat##*) }"
+    ppid=${fields[1]:-}
+    tty_nr=${fields[4]:-}
+    starttime=${fields[19]:-}
+    uid=''
+    while IFS= read -r line; do
+      case "$line" in
+        Uid:*)
+          line=${line#Uid:}
+          line=${line#"${line%%[![:space:]]*}"}
+          uid=${line%%[[:space:]]*}
+          break
+          ;;
+      esac
+    done 2>/dev/null <"/proc/$pid/status"
+    [ "$uid" = "$UID" ] || break
+    _ctx_scan_environ "$pid"
+    IFS= read -r stat 2>/dev/null <"/proc/$pid/stat" || {
+      _ctx_snap_clear; break
+    }
+    read -r -a fields <<<"${stat##*) }"
+    [ "${fields[19]:-}" = "$starttime" ] || {
+      _ctx_snap_clear; break
+    }
+    [ -n "$_snap_found" ] && break
+    [ -n "$tty_nr" ] && [ "$tty_nr" != 0 ] && break
+    [[ $ppid =~ ^[0-9]+$ ]] && [ "$ppid" -gt 1 ] || break
+    pid=$ppid
+    depth=$((depth + 1))
+  done
+}
+
+# Fill missing Herdr context keys from the snapshot. A complete caller
+# tmux context (TMUX and TMUX_PANE carried, TERM_PROGRAM stripped) beats a
+# derived herdr context: the spawner's TERM_PROGRAM must not outrank tmux
+# variables the caller did carry.
+_ctx_fill_herdr() {
+  if [ -z "$_ctx_term_program" ] && [ -n "$_ctx_tmux" ] &&
+    [ -n "$_ctx_tmux_pane" ]; then
+    return 0
+  fi
+  if [ -z "$_ctx_term_program" ] || [ -z "$_ctx_herdr_env" ] ||
+    [ -z "$_ctx_herdr_pane_id" ] || [ -z "$_ctx_herdr_socket_path" ]; then
+    _ctx_snapshot
+    [ -n "$_snap_found" ] || return 0
+    [ -n "$_ctx_term_program" ] || _ctx_term_program=$_snap_term_program
+    [ -n "$_ctx_herdr_env" ] || _ctx_herdr_env=$_snap_herdr_env
+    [ -n "$_ctx_herdr_pane_id" ] || _ctx_herdr_pane_id=$_snap_herdr_pane_id
+    if [ -z "$_ctx_herdr_socket_path" ] && [ -n "$_snap_herdr_socket_path" ]; then
+      _ctx_herdr_socket_path=$_snap_herdr_socket_path
+      _ctx_socket_derived=1
+    fi
+  fi
+}
+
+_ctx_fill_tmux() {
+  if [ -z "$_ctx_tmux" ] || [ -z "$_ctx_tmux_pane" ]; then
+    _ctx_snapshot
+    [ -n "$_snap_found" ] || return 0
+    [ -n "$_ctx_tmux" ] || _ctx_tmux=$_snap_tmux
+    [ -n "$_ctx_tmux_pane" ] || _ctx_tmux_pane=$_snap_tmux_pane
+  fi
+}
+
+_herdr_gate() {
+  _ctx_fill_herdr
+  [ "$_ctx_term_program" = herdr ]
+}
+
+_tmux_gate() {
+  _ctx_fill_tmux
+  [ -n "$_ctx_tmux" ] && [ -n "$_ctx_tmux_pane" ]
+}
+
 # A detached hook can inherit its Herdr context but not its controlling tty.
 # Use the live owner's tty, never the pane currently selected in another
 # client. An owner with no pane terminal of its own (no controlling
@@ -285,8 +498,15 @@ send_tty_notify() {
 herdr_owner_tty() {
   local tty stat device major minor pid=$owner ppid depth=0
   local -a fields
-  [ "${HERDR_ENV:-}" = 1 ] && [ -n "${HERDR_PANE_ID:-}" ] &&
-    [ -S "${HERDR_SOCKET_PATH:-}" ] || return 1
+  _ctx_fill_herdr
+  [ "$_ctx_herdr_env" = 1 ] && [ -n "$_ctx_herdr_pane_id" ] &&
+    [ -S "$_ctx_herdr_socket_path" ] || return 1
+  # A derived socket path must name a socket this uid owns; caller
+  # values and root callers keep the historical laxness (a root
+  # caller's IPC would fail auth anyway).
+  if [ -n "${_ctx_socket_derived:-}" ] && [ "$UID" != 0 ]; then
+    [ -O "$_ctx_herdr_socket_path" ] || return 1
+  fi
   [[ $owner =~ ^[1-9][0-9]*$ ]] || return 1
   while [ "$depth" -lt 6 ]; do
     ppid=''
@@ -336,7 +556,13 @@ herdr_owner_tty() {
 mark_pending() {
   local marker="${BASH_SOURCE[0]%/*}/term-pane-mark"
   [ -x "$marker" ] || marker=$(command -v term-pane-mark 2>/dev/null) || return 0
-  "$marker" set pending "$@" ${mark_args[@]+"${mark_args[@]}"} >/dev/null 2>&1 || true
+  # The tmux pane route passes its effective server to the marker only, as
+  # a prefix env on this one command; nothing else inherits filled values.
+  if [ -n "${_mark_tmux:-}" ]; then
+    TMUX="$_mark_tmux" "$marker" set pending "$@" ${mark_args[@]+"${mark_args[@]}"} >/dev/null 2>&1 || true
+  else
+    "$marker" set pending "$@" ${mark_args[@]+"${mark_args[@]}"} >/dev/null 2>&1 || true
+  fi
 }
 
 notify_tty="${TERM_NOTIFY_TTY:-/dev/tty}"
@@ -346,15 +572,16 @@ if (send_tty_notify >>"$notify_tty") 2>/dev/null; then
   # still owns it; term-pane-mark decides.
   mark_pending
   route='tty'
-elif [ "${TERM_PROGRAM:-}" = herdr ]; then
+elif _herdr_gate; then
   if pane_tty=$(herdr_owner_tty) && (send_tty_notify >>"$pane_tty") 2>/dev/null; then
     route=herdr
   fi
-elif [ -n "${TMUX:-}" ] && [ -n "${TMUX_PANE:-}" ]; then
-  pane_tty=$(tmux display-message -t "${TMUX_PANE}" -p '#{pane_tty}' 2>/dev/null)
+elif _tmux_gate; then
+  pane_tty=$(TMUX="$_ctx_tmux" tmux display-message -t "$_ctx_tmux_pane" -p '#{pane_tty}' 2>/dev/null)
   # Delivered to the pane itself, so the pane is the one that rang.
   if [ -n "$pane_tty" ] && send_tty_notify >>"$pane_tty" 2>/dev/null; then
-    mark_pending --pane "$TMUX_PANE"
+    _mark_tmux=$_ctx_tmux
+    mark_pending --pane "$_ctx_tmux_pane"
     route=pane
   fi
 fi
