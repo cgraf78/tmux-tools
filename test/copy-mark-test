@@ -7,7 +7,7 @@ export NO_COLOR=1
 # clipboard tools after this suite has deliberately restricted PATH.
 unset BASH_ENV ENV
 # This fixture supplies its own mux context, even when invoked inside Herdr.
-unset TERM_PROGRAM HERDR_ENV HERDR_PANE_ID HERDR_SOCKET_PATH
+unset TERM_PROGRAM HERDR_ENV HERDR_PANE_ID HERDR_SOCKET_PATH HC_TERMINAL_ID HC_TERMINAL_SOCKET
 
 TEST_DIR="$(CDPATH='' cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
 ROOT="$(cd -- "$TEST_DIR/.." && pwd -P)"
@@ -627,6 +627,39 @@ HOME="$tmp/tmux-notify-home" TMUX=/tmp/tmux-test TMUX_PANE=%8 TERM_PROGRAM=vscod
 _assert_file_content "notify: tmux pane fallback marks the notifying pane" \
   'set-option -pu -t %8 @term_notify_exit_status ; set-option -p -t %8 @term_notify_pending done' "$fallback_set_log"
 
+# Core inherits old tmux variables when started from another multiplexer.
+# Neither a partial Core identity nor a complete one authorizes that old pane.
+for core_marker in HC_TERMINAL_ID HC_TERMINAL_SOCKET; do
+  core_tty="$tmp/core-stale-$core_marker.tty"
+  core_log="$tmp/core-stale-$core_marker.log"
+  env HOME="$tmp/tmux-notify-home" TMUX=/tmp/tmux-test TMUX_PANE=%8 TERM_PROGRAM=ghostty \
+    "$core_marker=fixture" TMUX_PANE_TTY="$core_tty" TERM_NOTIFY_TTY="$tmp/missing/tty" \
+    TMUX_SET_LOG="$core_log" PATH="$mock_bin:$PATH" "$ROOT/bin/term-notify-sound"
+  _assert_file_missing "notify: Core $core_marker never rings inherited tmux" "$core_tty"
+  _assert_file_missing "notify: Core $core_marker never marks inherited tmux" "$core_log"
+done
+
+HOME="$tmp/tmux-notify-home" TMUX=/tmp/tmux-test TMUX_PANE=%8 TERM_PROGRAM=ghostty \
+  HC_TERMINAL_ID=t1 HC_TERMINAL_SOCKET=/tmp/core-fixture.sock \
+  TERM_NOTIFY_TTY="$tmp/core-direct.tty" TMUX_SET_LOG="$tmp/core-direct.log" \
+  PATH="$mock_bin:$PATH" "$ROOT/bin/term-notify-sound"
+_assert_file_content "notify: Core still rings its direct tty" $'\a' "$tmp/core-direct.tty"
+_assert_file_missing "notify: Core direct delivery does not mark inherited tmux" "$tmp/core-direct.log"
+
+HOME="$tmp/tmux-notify-home" TMUX=/tmp/tmux-test TMUX_PANE=%8 TERM_PROGRAM=tmux \
+  HC_TERMINAL_ID=t1 HC_TERMINAL_SOCKET=/tmp/core-fixture.sock \
+  TMUX_PANE_TTY="$tmp/core-inner.tty" TERM_NOTIFY_TTY="$tmp/missing/tty" \
+  TMUX_SET_LOG="$tmp/core-inner.log" PATH="$mock_bin:$PATH" "$ROOT/bin/term-notify-sound"
+_assert_file_content "notify: real inner tmux still rings" $'\a' "$tmp/core-inner.tty"
+_assert_file_content "notify: real inner tmux still marks its pane" \
+  'set-option -pu -t %8 @term_notify_exit_status ; set-option -p -t %8 @term_notify_pending done' "$tmp/core-inner.log"
+
+HOME="$tmp/tmux-notify-home" TMUX=/tmp/tmux-test TMUX_PANE=%8 TERM_PROGRAM=ghostty \
+  HC_TERMINAL_ID='' HC_TERMINAL_SOCKET='' TMUX_PANE_TTY="$tmp/plain-ghostty.tty" \
+  TERM_NOTIFY_TTY="$tmp/missing/tty" PATH="$mock_bin:$PATH" "$ROOT/bin/term-notify-sound"
+_assert_file_content "notify: empty Core identity preserves the previous fallback" \
+  $'\a' "$tmp/plain-ghostty.tty"
+
 # An editor launched from a tmux shell inherits TMUX and TMUX_PANE, but its
 # own terminal replaces TERM_PROGRAM; ringing that terminal must not mark the
 # tmux pane that launched the editor.
@@ -938,7 +971,7 @@ with socket.socket(socket.AF_UNIX) as server:
     os.environ.update({"HERDR_ENV": "1", "HERDR_PANE_ID": "w1:p1",
                        "HERDR_SOCKET_PATH": path, "TERM_PROGRAM": "herdr"})
     owner, master = pty.fork()
-    daemon = daemon_other = daemon_empty = daemon_tmux = daemon_tmux_bad = None
+    daemon = daemon_other = daemon_empty = daemon_tmux = daemon_tmux_bad = daemon_core = None
     if owner == 0:
         tty.setraw(0)
 
@@ -953,7 +986,8 @@ with socket.socket(socket.AF_UNIX) as server:
                 env = {k: v for k, v in os.environ.items()
                        if k not in ("HERDR_ENV", "HERDR_PANE_ID",
                                     "HERDR_SOCKET_PATH", "TERM_PROGRAM",
-                                    "TMUX", "TMUX_PANE")}
+                                    "TMUX", "TMUX_PANE", "HC_TERMINAL_ID",
+                                    "HC_TERMINAL_SOCKET")}
                 env.update(extra_env)
                 os.execve(sys.executable,
                           [sys.executable, "-c",
@@ -980,12 +1014,17 @@ with socket.socket(socket.AF_UNIX) as server:
                          script=daemon_script)
         daemon_other = sleeper({**herdr_env, "TERM_PROGRAM": "other"})
         daemon_tmux = sleeper({"TMUX": "/tmp/tmux-test,4242,0",
-                               "TMUX_PANE": "%99", "TERM_PROGRAM": "tmux"})
+                               "TMUX_PANE": "%99", "TERM_PROGRAM": "tmux",
+                               "HC_TERMINAL_ID": "t1", "HC_TERMINAL_SOCKET": path})
         daemon_tmux_bad = sleeper({"TMUX": "/tmp/tmux-test,4242,0",
                                    "TMUX_PANE": "evil:99",
                                    "TERM_PROGRAM": "tmux"})
-        os.write(1, b"ready:%d:%d:%d:%d\n" % (daemon, daemon_other,
-                                              daemon_tmux, daemon_tmux_bad))
+        daemon_core = sleeper({"TMUX": "/tmp/tmux-test,4242,0",
+                               "TMUX_PANE": "%99", "TERM_PROGRAM": "ghostty",
+                               "HC_TERMINAL_ID": "t1", "HC_TERMINAL_SOCKET": path})
+        os.write(1, b"ready:%d:%d:%d:%d:%d\n" % (daemon, daemon_other,
+                                                 daemon_tmux, daemon_tmux_bad,
+                                                 daemon_core))
         while os.read(0, 1) not in (b"", b"q"):
             pass
         os._exit(0)
@@ -1000,7 +1039,7 @@ with socket.socket(socket.AF_UNIX) as server:
         assert buf.startswith(b"ready:"), buf
         ready_parts = buf[len(b"ready:"):].strip().split(b":")
         (daemon, daemon_other, daemon_tmux,
-         daemon_tmux_bad) = (int(p) for p in ready_parts)
+         daemon_tmux_bad, daemon_core) = (int(p) for p in ready_parts)
         empty_pid = pathlib.Path(root) / "daemon-empty.pid"
         for _ in range(100):
             if empty_pid.exists():
@@ -1082,7 +1121,7 @@ with socket.socket(socket.AF_UNIX) as server:
             raise AssertionError(f"daemon {pid} never exec'd")
 
         for pid in (daemon, daemon_other, daemon_empty, daemon_tmux,
-                    daemon_tmux_bad):
+                    daemon_tmux_bad, daemon_core):
             wait_execd(pid)
         stripped = {k: v for k, v in env.items()
                     if k not in ("HERDR_ENV", "HERDR_PANE_ID",
@@ -1155,6 +1194,19 @@ with socket.socket(socket.AF_UNIX) as server:
             assert "-t %99" in pathlib.Path(root, "tmux-call.log").read_text()
             assert set(pathlib.Path(root, "tmux-env.log").read_text().splitlines()) == \
                 {"/tmp/tmux-test,4242,0"}
+            # A stripped hook derives a native Core marker along with the
+            # old tmux tuple. Also cover an already complete caller tuple,
+            # which otherwise skips the Herdr snapshot lookup.
+            for index, caller in enumerate(({}, {"TMUX": "/tmp/tmux-test,777,0",
+                                                  "TMUX_PANE": "%8"})):
+                core_tty = pathlib.Path(root, f"core-derived-{index}.tty")
+                core_call = pathlib.Path(root, f"core-derived-{index}.log")
+                subprocess.run([notifier, "--owner", str(daemon_core)],
+                               env={**tmux_env, **caller, "TMUX_PANE_TTY": str(core_tty),
+                                    "TMUX_CALL_LOG": str(core_call)},
+                               start_new_session=True, check=True, timeout=5)
+                assert not core_tty.exists() and not core_call.exists()
+                assert last_route()[2] == "none"
             # The marker beside a copied notifier inherits only the derived
             # TMUX server, not the derived pane or terminal program.
             pair = pathlib.Path(root) / "pair-notify"
@@ -1213,7 +1265,7 @@ with socket.socket(socket.AF_UNIX) as server:
         assert not select.select([master], [], [], 0)[0], "invalid context rang the owner"
     finally:
         for pid in (daemon, daemon_other, daemon_empty, daemon_tmux,
-                    daemon_tmux_bad):
+                    daemon_tmux_bad, daemon_core):
             if pid:
                 with contextlib.suppress(ProcessLookupError, PermissionError):
                     os.kill(pid, signal.SIGKILL)
