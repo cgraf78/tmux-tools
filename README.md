@@ -7,13 +7,6 @@
 
 Small helpers for tmux setups that outgrow the defaults:
 
-- **`tmux-continuum-default-server`**: tmux-continuum saves and restores
-  only on a server that is the only tmux server running when it loads. If any
-  other server is already up when your default server starts
-  (`tmux -L scratch`, a test socket, nested tmux), your default server is not
-  saved or restored. This pins save and restore to the default server,
-  whatever order the servers start in, and makes the other servers cheap
-  no-ops.
 - **`tmux-clip-paste`**: claim a complete private handoff and paste it into an
   explicitly selected pane, including the pane behind a picker popup.
 - **`tmux-copy-last-output [N]`**: copy the last N commands and their output
@@ -49,9 +42,6 @@ Small helpers for tmux setups that outgrow the defaults:
   `tmux-copy-last-output`, `tmux-clip-paste`, `term-pane-state` and
   `tmux-pane` ask their server for its version and refuse an older one,
   saying so (except `term-pane-state --print`); the others assume it.
-- tmux-continuum and tmux-resurrect for `tmux-continuum-default-server`
-  (found under `$TMUX_PLUGIN_MANAGER_PATH`, which TPM sets, else
-  `$HOME/.local/share/tmux-plugins`)
 - For `tmux-copy-last-output`'s clipboard copy: `clip` when installed; otherwise
   `pbcopy`, `wl-copy` with `WAYLAND_DISPLAY`, `xclip` with `DISPLAY`, or an
   explicitly selected tmux client whose terminal supports OSC 52.
@@ -85,50 +75,6 @@ cmdblocks links, since it replaces any symlink at a command or man page path;
 it still refuses a regular file.
 
 ## Commands
-
-### `tmux-continuum-default-server`
-
-```tmux
-# Before your plugin manager loads the plugins:
-# Turn off Continuum's per-server scheduler; the command re-enables it only on
-# the default socket.
-set -g @continuum-save-interval 0
-set -g @tmux-tools-continuum-save-interval 5
-# The command starts tmux-resurrect's restore itself. Continuum reads this
-# when it loads, so leave it at its default of 'off' (or set it here) to
-# avoid restoring a new server twice.
-set -g @continuum-restore 'off'
-
-run '~/.tmux/plugins/tpm/tpm'   # or your plugin manager's load line
-
-# After the plugins have loaded:
-run-shell 'tmux-continuum-default-server'
-```
-
-The order matters: the options go before the plugins load, and the command
-runs after.
-
-How it works:
-
-- The default server is the one on
-  `${TMUX_TMPDIR:-/tmp}/tmux-$(id -u)/default`, compared after resolving
-  symlinks. A socket merely named `default` elsewhere does not count.
-- On other servers, it swaps Continuum's status-line save hook for a disabled
-  gate, so status refreshes stay cheap and those servers never save or
-  restore.
-- On the default server, it restores the save interval (five minutes when
-  `@tmux-tools-continuum-save-interval` is absent or malformed), publishes
-  `@tmux-tools-resurrect-auto-restore=on`, and starts tmux-resurrect once for
-  a newly created server. [ds](https://github.com/cgraf78/ds) reads that
-  option to coordinate with automatic restore.
-- A `$HOME/tmux_no_auto_restore` file suppresses restore but keeps saving.
-- It fails quietly when the plugins, tmux state, or socket identity are
-  unavailable, so a partial tmux config stays usable.
-
-The status-line gate is a separate command, `tmux-continuum-save-gate`, that
-you never call directly; it `exec`s Continuum's own save script only when a
-save is due. See `man tmux-continuum-default-server` and
-`man tmux-continuum-save-gate` for every option.
 
 ### `tmux-clip-paste`
 
@@ -451,7 +397,6 @@ Or run the focused command test directly:
 
 ```sh
 test/tmux-tools-test
-test/tmux-continuum-test
 test/copy-mark-test
 test/tmux-pane-test
 test/tmux-agent-picker-test
