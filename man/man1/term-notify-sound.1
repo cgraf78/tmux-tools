@@ -31,6 +31,16 @@ For a daemon shared by several panes that is the pane that spawned it,
 which may not be the notifying session's pane. Herdr decides which
 attached client receives the bell. This does not create a tmux pending mark.
 .PP
+Herdr Core terminals report
+.B TERM_PROGRAM=ghostty
+and their native
+.BR HC_TERMINAL_ID / HC_TERMINAL_SOCKET
+identity. A direct terminal bell still works there. If the direct route
+fails, this identity prevents delivery to a tmux pane inherited from the
+Core launch environment. The same check uses an intact owner snapshot
+for a stripped hook. An inner tmux that reports its own terminal program
+retains its usual notification route.
+.PP
 Some harnesses run hooks with
 .BR TERM_PROGRAM ,
 .B HERDR_*

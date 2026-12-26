@@ -300,6 +300,7 @@ _snap_herdr_pane_id=''
 _snap_herdr_socket_path=''
 _snap_tmux=''
 _snap_tmux_pane=''
+_snap_core_identity=''
 _ctx_socket_derived=''
 _mark_tmux=''
 
@@ -323,8 +324,15 @@ _ctx_value_ok() {
 _ctx_scan_environ() {
   local pid=$1 entry key
   local has_term='' has_herdr_env='' has_pane='' has_socket='' has_tmux='' has_tmux_pane=''
+  _snap_core_identity=''
   while IFS= read -r -d '' entry || [ -n "$entry" ]; do
     case "$entry" in
+      HC_TERMINAL_ID=* | HC_TERMINAL_SOCKET=*)
+        # Only evidence about which terminal supplied this snapshot. An
+        # inherited Core marker alone must not stop the legacy owner scan.
+        [ -z "${entry#*=}" ] || _snap_core_identity=1
+        continue
+        ;;
       TERM_PROGRAM=*) key=TERM_PROGRAM ;;
       HERDR_ENV=*) key=HERDR_ENV ;;
       HERDR_PANE_ID=*) key=HERDR_PANE_ID ;;
@@ -392,6 +400,7 @@ _ctx_snap_clear() {
   _snap_herdr_socket_path=''
   _snap_tmux=''
   _snap_tmux_pane=''
+  _snap_core_identity=''
 }
 
 # Fill _snap_* from the first process in the --owner chain (owner plus five
@@ -482,7 +491,21 @@ _herdr_gate() {
 
 _tmux_gate() {
   _ctx_fill_tmux
-  [ -n "$_ctx_tmux" ] && [ -n "$_ctx_tmux_pane" ]
+  [ -n "$_ctx_tmux" ] && [ -n "$_ctx_tmux_pane" ] || return 1
+  # Core sets TERM_PROGRAM=ghostty but can inherit the tmux variables of
+  # the shell that started it. A detached hook in that Core terminal must
+  # never ring the old tmux pane. A real inner tmux supplies TERM_PROGRAM=tmux.
+  # Use the caller's own identity or one owner snapshot, never combine an
+  # identity marker from one process with the terminal program of another.
+  case "${TERM_PROGRAM:-}" in
+    ghostty)
+      [ -z "${HC_TERMINAL_ID:-}${HC_TERMINAL_SOCKET:-}" ] || return 1
+      ;;
+    '') ;;
+    *) return 0 ;;
+  esac
+  _ctx_snapshot
+  [[ -z "$_snap_found" || "$_snap_term_program" != ghostty || -z "$_snap_core_identity" ]]
 }
 
 # A detached hook can inherit its Herdr context but not its controlling tty.
