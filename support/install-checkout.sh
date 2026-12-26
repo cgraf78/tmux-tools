@@ -19,8 +19,6 @@ _retire_owned_link() {
 }
 
 commands=(
-  tmux-continuum-default-server
-  tmux-continuum-save-gate
   tmux-clip-paste
   tmux-copy-last-output
   tmux-command-palette
@@ -120,19 +118,16 @@ for ((link_index = 0; link_index < ${#LINK_TARGETS[@]}; link_index++)); do
   fi
 done
 
-# The manual session commands were retired in favor of the Continuum provider.
-# Remove only links created from this exact checkout. A same-named command or
-# manpage managed by the user or another package must remain untouched. Retire
-# them only after every replacement link is live so failed publication leaves
-# the previous command surface intact.
-_retire_owned_link "$BIN_DIR/tmux-save-session" \
-  "$ROOT/bin/tmux-save-session"
-_retire_owned_link "$BIN_DIR/tmux-restore-session" \
-  "$ROOT/bin/tmux-restore-session"
-_retire_owned_link "$MAN_DIR/tmux-save-session.1" \
-  "$ROOT/man/man1/tmux-save-session.1"
-_retire_owned_link "$MAN_DIR/tmux-restore-session.1" \
-  "$ROOT/man/man1/tmux-restore-session.1"
+# Retired commands: the manual session pair, then the session persistence that
+# replaced it. Remove only links created from this exact checkout. A same-named
+# command or manpage managed by the user or another package must remain
+# untouched. Retire them only after every current link is live so failed
+# publication leaves the previous command surface intact.
+for command in tmux-save-session tmux-restore-session \
+  tmux-continuum-default-server tmux-continuum-save-gate; do
+  _retire_owned_link "$BIN_DIR/$command" "$ROOT/bin/$command"
+  _retire_owned_link "$MAN_DIR/$command.1" "$ROOT/man/man1/$command.1"
+done
 
 printf 'installed tmux-tools to %s\n' "$BIN_DIR"
 printf 'installed tmux-tools manpages to %s\n' "$MAN_DIR"

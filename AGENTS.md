@@ -10,8 +10,7 @@ earlier history.
 
 ## Layout
 
-- `bin/tmux-continuum-default-server`, `bin/tmux-continuum-save-gate`,
-  `bin/tmux-clip-paste`, `bin/tmux-copy-last-output`,
+- `bin/tmux-clip-paste`, `bin/tmux-copy-last-output`,
   `bin/tmux-command-palette`, `bin/tmux-agent-picker`, `bin/tmux-pane`,
   `bin/term-pane-mark`, `bin/term-notify-sound`, `bin/term-pane-state`: the
   commands. Each must stay self-contained.
@@ -20,7 +19,7 @@ earlier history.
 - `install.sh`: generated checkout installer (see below).
   `support/install-checkout.sh` is the repo-owned delegate it runs.
 - `test/run`: entry point for `test/tmux-tools-harness-test`,
-  `test/tmux-continuum-test`, `test/tmux-tools-test`,
+  `test/tmux-tools-test`,
   `test/copy-mark-test` (which sources `test/copy-mark-helpers.sh`),
   `test/term-pane-state-test` (mock tmux, plus
   `test/term-pane-state-delegate.py`), `test/tmux-agent-picker-test` (mock
@@ -55,9 +54,6 @@ earlier history.
   stated floor goes stale loudly. Feature
   checks above the floor (send-keys -K from 3.4, popup focus events from
   3.6) stay capability checks.
-- The continuum commands are activation helpers: they exit quietly when
-  plugins, tmux state, or socket identity are missing, so a partial tmux
-  config keeps working. Don't turn those paths into errors.
 - `term-pane-mark` and `term-notify-sound` are best effort: missing tmux,
   panes, or helpers must not turn the caller's work into an error.
 - `@term_notify_pending`, `@term_notify_exit_status`, `@term_busy`,
@@ -151,10 +147,6 @@ earlier history.
 - Every `bin/` command needs a `man/man1/<cmd>.1` with `.SH NAME`, a row in
   `commands=()` in `support/install-checkout.sh`, and a ShellCheck inventory
   row; `test/tmux-tools-test` checks the first two.
-- `@tmux-tools-resurrect-auto-restore` is a published contract that ds reads.
-  Don't rename it. `@tmux-tools-resurrect-restore-started-at` is internal.
-- Default-server ownership is decided by the canonical
-  `${TMUX_TMPDIR:-/tmp}/tmux-$(id -u)/default` path.
 
 ## Testing
 
@@ -188,8 +180,7 @@ earlier history.
   side.
 - Stock Bash 3.2 (macOS): `PREFIX=$tmp /bin/bash install.sh`, then for each
   installed command `/bin/bash -n`, plus `tmux-clip-paste --help`,
-  `TMUX= tmux-continuum-default-server`, `tmux-continuum-save-gate`, and
-  stub-tmux smokes of `tmux-copy-last-output --print`,
+  and stub-tmux smokes of `tmux-copy-last-output --print`,
   `tmux-command-palette --list`, `term-pane-mark`, and `term-notify-sound`,
   the `tmux-agent-picker` usage status, `tmux-copy-last-output` refusing a
   stub that reports version 3.2a (the stub otherwise reports no version, which
