@@ -121,8 +121,32 @@ TMUX_CAPTURE_FILE="$tmp/pane.txt" \
   PATH="$mock_bin:$PATH" \
   "$ROOT/bin/tmux-copy-last-output"
 _assert_eq "copy last output: captures the last 10,000 lines" \
-  "display-message -p #{version} ; capture-pane -p -S -10000" \
+  "display-message -p #{version} ; capture-pane -p -J -S -10000" \
   "$(grep 'capture-pane' "$tmp/history-calls.log")"
+# Wide padded output, as a table of a database client prints it, takes about as
+# long as the same amount of text in short rows, whatever the host's speed.
+copy_block() { # copy_block ROWS WIDTH: sets copy_seconds and copy_output
+  local i start
+  {
+    printf 'me@host:~\n$ table\n'
+    for ((i = 0; i < $1; i++)); do printf "%$2s\n" x; done
+    printf 'me@host:~\n$ \n'
+  } >"$tmp/block.txt"
+  start=$SECONDS
+  copy_output=$(TMUX_CAPTURE_FILE="$tmp/block.txt" PATH="$mock_bin:$PATH" \
+    "$ROOT/bin/tmux-copy-last-output" --print)
+  copy_seconds=$((SECONDS - start))
+}
+copy_block 4500 80
+short_seconds=$copy_seconds
+copy_block 30 12000
+if ((copy_seconds <= 2 * short_seconds + 2)); then
+  _pass "copy last output: wide lines take ${copy_seconds} s, short rows ${short_seconds} s"
+else
+  _fail "copy last output: wide lines take ${copy_seconds} s, short rows ${short_seconds} s"
+fi
+_assert_eq "copy last output: wide lines keep the spaces before the text" \
+  12000 "$(printf '%s\n' "$copy_output" | awk 'NR == 2 { print length($0) }')"
 # The version rides the capture: one call to read the pane, then the
 # message, as before the version check.
 _assert_eq "copy last output: makes two tmux calls" 2 \
@@ -255,7 +279,7 @@ _assert_exit "copy scoped: accepts explicit pane and client" 0 "$?"
 _assert_file_content "copy scoped: uses shared clipboard policy" \
   'copy --client /dev/ttys007 --pane %7' "$tmp/scoped-clip.log"
 _assert_contains "copy scoped: captures only the initiating pane" \
-  'capture-pane -p -S -10000 -t %7' "$(cat "$tmp/scoped-tmux.log")"
+  'capture-pane -p -J -S -10000 -t %7' "$(cat "$tmp/scoped-tmux.log")"
 _assert_file_content "copy scoped: retains command-block content" \
   '$ echo two
 two output' "$tmp/scoped-copied"

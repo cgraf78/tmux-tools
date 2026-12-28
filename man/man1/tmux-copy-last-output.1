@@ -17,6 +17,9 @@ prompt out of range and is reported as not found. When
 is supplied, it must be a positive base-10 integer and the command copies that
 many recent command blocks. The default is one.
 .PP
+An output line that wraps at the edge of the pane is copied whole, without a
+break. So is a command typed in bash; zsh breaks a long command itself.
+.PP
 With
 .BR \-\-print ,
 the command writes the blocks to standard output instead of the clipboard, so

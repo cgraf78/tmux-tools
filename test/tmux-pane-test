@@ -1474,6 +1474,13 @@ killpane "$sh"
 # rg_p1: a line 1 wider than the pane.
 sh=$(FAKE_W=30 FAKE_H=12 shellpane FAKE_LONG=1)
 waitp 'rg_p1 a wrapped line 1 is still a prompt' 0 'true' --timeout 10
+# The copy command reads the same screen: whole lines, without the spaces a
+# program wrote at their end.
+waitp 'copy: a command wider than the pane' 0 "printf 'https://example.com/%s   \\n' 0123456789012345678901234567890123456789" --timeout 10
+copied=$(env -u TMUX_PANE TMUX="$sock,0,0" "$BASH" "$ROOT/bin/tmux-copy-last-output" --print --pane "$sh")
+check 'copy: wrapped lines and a wrapped prompt come back whole' \
+  "$(printf '%s\n%s' "\$ printf 'https://example.com/%s   \\n' 0123456789012345678901234567890123456789" \
+    'https://example.com/0123456789012345678901234567890123456789')" "$copied"
 killpane "$sh"
 # rg_p12: a # prompt.
 sh=$(shellpane FAKE_ROOT=1)

@@ -96,7 +96,10 @@ notify() {
 # it matters, but the whole history is unbounded: a 90,000-line build log
 # makes a 15 MB OSC 52 write that terminals drop (VS Code's limit is 10M
 # characters) and a paste no agent wants. 10,000 lines stays near 1 MB.
-capture_args=(-p -S -10000)
+# -J gives whole lines: without it, tmux ends a line at the pane's edge, so a
+# long URL or command was copied in pieces, and a prompt that wraps in a narrow
+# pane was not found.
+capture_args=(-p -J -S -10000)
 [[ -z "$pane" ]] || capture_args+=(-t "$pane")
 # The server's version rides the capture, one call per keypress. An older
 # server is refused before its capture is used; a server that does not
@@ -273,7 +276,12 @@ END {
 '
 # END prompt-parser
 
-output=$(printf '%s\n' "$content" | awk -v mode=blocks -v count="$count" "$prompt_parser") || true
+# -J also keeps the spaces a program wrote at the end of a line; drop them.
+# Counted from the end: a pattern tries every run of spaces in the line, which
+# took seconds for a wide table.
+output=$(printf '%s\n' "$content" |
+  LC_ALL=C awk '{ n = length($0); while (n > 0 && substr($0, n, 1) == " ") n--; print substr($0, 1, n) }' |
+  awk -v mode=blocks -v count="$count" "$prompt_parser") || true
 
 if [[ -z "$output" ]]; then
   notify "No command output found"
