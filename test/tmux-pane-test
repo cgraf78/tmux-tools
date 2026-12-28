@@ -1471,6 +1471,31 @@ check 'rg_p15 the shim saw the history-wide captures' 1 "$([ "$full" -ge 1 ] && 
 check 'rg_p15 but they do not grow with the polls (send, parse, read)' 1 "$([ "$full" -le 3 ] && echo 1 || echo 0)"
 killpane "$sh"
 
+# A command that ends on the row and screen it started from: the cursor was
+# away, so the wait does not sit out the settle time.
+sh=$(shellpane)
+T send-keys -t "$sh" 'printf "\033[H\033[2J\033[3J"' Enter
+sleep 0.5
+start=$SECONDS
+waitp 'rg_p8 a slow command that rebuilds the screen' 0 \
+  "sleep 2; printf '\\033[H\\033[2J\\033[3J'" --settle 20 --timeout 30
+check 'rg_p8 and ends without the settle time' 1 "$((SECONDS - start < 10))"
+killpane "$sh"
+# rg_p18: a wait that times out shows what runs, not the block before it.
+sh=$(shellpane)
+waitp 'rg_p18 an earlier command' 0 'echo EARLIER'
+T send-keys -t "$sh" "echo RUN''NING; sleep 4" Enter
+sleep 0.5
+tp wait -t "$sh" --prompt --capture --timeout 1 >"$tmp/w.out" 2>/dev/null
+check 'rg_p18 the wait times out' 124 "$?"
+check_contains 'rg_p18 the capture shows the running command' RUNNING "$(cat "$tmp/w.out")"
+tp wait -t "$sh" --prompt --timeout 10 >/dev/null 2>&1
+# rg_p19: a reader that stops early keeps the result line. The block is larger
+# than a pipe holds.
+tp send -t "$sh" 'printf "%070d\n" {1..1500}' --enter --wait prompt --timeout 20 2>"$tmp/w.err" | head -n 1 >/dev/null
+check_contains 'rg_p19 output cut by head keeps the result line' 'result=done' "$(cat "$tmp/w.err")"
+killpane "$sh"
+
 # rg_p1: a line 1 wider than the pane.
 sh=$(FAKE_W=30 FAKE_H=12 shellpane FAKE_LONG=1)
 waitp 'rg_p1 a wrapped line 1 is still a prompt' 0 'true' --timeout 10
@@ -1529,6 +1554,16 @@ killpane "$sh"
 sh=$(shellpane FAKE_NOECHO=1)
 waitp 'rg_p13 a late echo does not end the wait early' 0 'echo LATEECHO' --timeout 10
 check_contains 'rg_p13 the capture has the output' LATEECHO "$(cat "$tmp/w.out")"
+# The same while the window counts as active since the send: tmux keeps one
+# activity time per window, so another pane's output has that effect. A clock
+# that is behind stands in for it, so that the test needs no luck. The earlier
+# status, 3, must not come back.
+mkdir "$tmp/behind"
+printf '#!/bin/sh\necho $(($(PATH=/usr/bin:/bin date +%%s) - 3))\n' >"$tmp/behind/date"
+chmod +x "$tmp/behind/date"
+waitp 'rg_p17 the command before (exit)' 3 '(exit 3)' --timeout 10
+PATH="$tmp/behind:$PATH" waitp 'rg_p17 a late echo beside a busy pane does not end the wait' 4 'echo BUSYECHO; (exit 4)' --timeout 10
+check_contains 'rg_p17 the capture has the output' BUSYECHO "$(cat "$tmp/w.out")"
 killpane "$sh"
 # rg_t9, rg_t10: the pane or the server going away mid-wait.
 sh=$(shellpane)

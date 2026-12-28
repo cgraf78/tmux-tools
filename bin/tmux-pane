@@ -1302,7 +1302,9 @@ last_blocks() { # last_blocks FILE FIRST2 COUNT
     *$'\034'*) st=${out##*$'\034'} out=${out%$'\034'*} ;;
   esac
   out=${out%$'\n'}
-  [ -z "$out" ] || printf '%s\n' "$out"
+  # In a subshell, so that a reader that stops early (| head) ends only the
+  # print, and not the wait before its result line.
+  [ -z "$out" ] || (printf '%s\n' "$out")
   is_number "$st" || st=unknown
   printf 'status=%s\n' "$st" >&2
   return 0
@@ -1439,11 +1441,13 @@ wait_end() { # wait_end EXIT KIND STATUS [REASON]
     if [ "$kind" = gone ] && ! query_geom; then
       :
     else
-      if [ "$w_mode" = prompt ] && [ -z "$w_lines" ]; then
+      # Only a finished wait has a block to print; the last one before a
+      # timeout is an earlier command's.
+      if [ "$w_mode" = prompt ] && [ "$kind" = "done" ] && [ -z "$w_lines" ]; then
         do_read last "" 1 "$w_have" "$w_join" "$w_ansi" 2>"$work/read.err"
         rs=$?
-        # No finished block (a timeout, output longer than the range): the
-        # range since the marker, or the screen.
+        # No finished block (output longer than the range): the range since the
+        # marker, or the screen.
         if [ "$rs" = 3 ]; then
           if [ "$w_have" = 1 ]; then
             do_read lines "" 1 1 "$w_join" "$w_ansi" 2>>"$work/read.err"
@@ -1558,7 +1562,7 @@ wait_agent() { # wait_agent DEADLINE START_DEADLINE SETTLE
 }
 
 wait_prompt() { # wait_prompt DEADLINE SETTLE
-  local deadline=$1 settle_polls=$(($2 * 5)) last_screen='' steady=0 st exact_checked=0 exact=no
+  local deadline=$1 settle_polls=$(($2 * 5)) last_screen='' steady=0 st exact_checked=0 exact=no left=0
   wait_ident=${m_ident:-}
   if [ -z "$wait_ident" ]; then
     query_geom || gone_or
@@ -1582,18 +1586,25 @@ wait_prompt() { # wait_prompt DEADLINE SETTLE
       fi
       # (a) an exact marker: the prompt is below the row the text was typed on.
       if [ "$exact" = yes ] && [ "$g_row" -gt "$loc_row" ]; then wait_end "$st" "done" "$st"; fi
-      # (b) the window wrote output after the send's second.
-      if [ "${g_activity:-0}" -gt "$m_sendsec" ]; then wait_end "$st" "done" "$st"; fi
+      # (b) the window wrote output after the send's second, and this is not
+      # still the prompt from before the send: the cursor was away from it, or
+      # is on another row. tmux keeps the activity of the whole window, so
+      # another pane's output alone says nothing while a slow shell has not
+      # echoed the input yet.
+      if [ "${g_activity:-0}" -gt "$m_sendsec" ] && { [ "$left" = 1 ] || [ "$g_row" != "$m_row" ]; }; then
+        wait_end "$st" "done" "$st"
+      fi
       # (c) a steady prompt on a screen that changed since the send.
       if [ "$steady" -ge 5 ] && [ "$p_screen" != "$m_fpscreen" ]; then wait_end "$st" "done" "$st"; fi
       # (d) a steady prompt on a screen that clear rebuilt exactly; the paste
-      # echo is output, so activity proves the input arrived.
+      # echo is output, so activity suggests that the input arrived. A shell
+      # that echoes later than the settle time looks the same.
       if [ "$steady" -ge "$settle_polls" ] && [ "$p_screen" = "$m_fpscreen" ] &&
         [ "${g_activity:-0}" -ge "$m_sendsec" ]; then
         wait_end "$st" "done" "$st"
       fi
     else
-      steady=0 last_screen='' exact_checked=0
+      steady=0 last_screen='' exact_checked=0 left=1
     fi
     timed_out "$deadline" && wait_end 124 timeout unknown 'timed out'
     poll_sleep
