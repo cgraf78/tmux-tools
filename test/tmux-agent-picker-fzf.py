@@ -17,6 +17,7 @@ import time
 from collections.abc import Callable
 from pathlib import Path
 
+import clean_env  # noqa: F401
 import tmux_version
 from tmux_agent_fixture import copy_bash
 

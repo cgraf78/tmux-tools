@@ -1,5 +1,9 @@
 #!/usr/bin/env bash
 # Exercise summary semantics without writing to a user's terminal or server.
+
+# shellcheck source=lib/clean-env.sh
+. "$(dirname "$0")/lib/clean-env.sh" || exit 1
+
 set -uo pipefail
 unset BASH_ENV ENV
 ROOT=$(CDPATH='' cd "${BASH_SOURCE[0]%/*}/.." && pwd)

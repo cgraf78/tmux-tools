@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 # Behavioral tests for terminal command-block helpers.
 
+# shellcheck source=lib/clean-env.sh
+. "$(dirname "$0")/lib/clean-env.sh" || exit 1
+
 set -o pipefail
 export NO_COLOR=1
 # Fixture children must not source the live shell policy and re-add host

@@ -1,6 +1,10 @@
 #!/usr/bin/env bash
 # Exercise tmux-agent-picker against a mock tmux, without a real server.
+
 # shellcheck disable=SC2016 # tmux ids ($1, %1) are literal text here.
+# shellcheck source=lib/clean-env.sh
+. "$(dirname "$0")/lib/clean-env.sh" || exit 1
+
 set -uo pipefail
 unset BASH_ENV ENV
 ROOT=$(CDPATH='' cd "${BASH_SOURCE[0]%/*}/.." && pwd)

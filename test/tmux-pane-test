@@ -7,7 +7,11 @@
 # with -f /dev/null, TMUX and TMUX_PANE unset, TMUX_TMPDIR pointing at the
 # temp root, killed on exit. The user's server is never addressed. The tool
 # runs as "$BASH" bin/tmux-pane, so a suite run with /bin/bash tests Bash 3.2.
+
 # shellcheck disable=SC2016 # Fixtures hold literal shell and tmux syntax.
+# shellcheck source=lib/clean-env.sh
+. "$(dirname "$0")/lib/clean-env.sh" || exit 1
+
 set -uo pipefail
 unset BASH_ENV ENV TMUX TMUX_PANE
 export NO_COLOR=1
