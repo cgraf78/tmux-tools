@@ -78,6 +78,7 @@ cleanup() {
   env -u TMUX tmux -S "$sock" kill-server >/dev/null 2>&1 || true
   env -u TMUX tmux -S "$tmp/s2" kill-server >/dev/null 2>&1 || true
   env -u TMUX tmux -S "$tmp/tmux-$(id -u)/default" kill-server >/dev/null 2>&1 || true
+  env -u TMUX tmux -S "$tmp/tmux-$(id -u)/named" kill-server >/dev/null 2>&1 || true
   rm -rf "$tmp"
 }
 trap cleanup EXIT
@@ -577,6 +578,17 @@ if [ -n "\${SHIM_STOP_AFTER:-}" ]; then
     exit 1
   done
 fi
+# SHIM_DROP_BUFFER=1 deletes a send's buffer just before the queue that
+# pastes it, so that tmux runs the queue and fails at the paste.
+if [ -n "\${SHIM_DROP_BUFFER:-}" ]; then
+  case " \$* " in
+    *' paste-buffer -'*)
+      for b in \$("$real_tmux" -S "$sock" list-buffers -F '#{buffer_name}'); do
+        case \$b in tmux-pane.*) "$real_tmux" -S "$sock" delete-buffer -b "\$b" ;; esac
+      done
+      ;;
+  esac
+fi
 # SHIM_SHRINK=PANE: before each of a read's locate queues (the one with the
 # nonce-1 marker), shrink PANE by one row, SHIM_SHRINK_TIMES times in all, so
 # history grows between the pre-query and the queue.
@@ -897,6 +909,11 @@ SHIM_FAIL_ON=paste-buffer tps "$tmp/fail.log" send -t "$sp" 'never' >/dev/null 2
 left=$(T list-buffers -F '#{buffer_name}' | grep '^tmux-pane\.' | grep -v '^tmux-pane\.other$' || true)
 check 'rg_x8 a failed send leaves no buffers of its own' '' "$left"
 check 'rg_x8 a similar user buffer survives' keep "$(T show-buffer -b tmux-pane.other)"
+T delete-buffer -b tmux-pane.other
+err=$(SHIM_DROP_BUFFER=1 tps /dev/null send -t "$sp" 'lost' 2>&1 >/dev/null)
+check 'rg_x8 a send whose text tmux did not paste is 1' 1 "$?"
+check_contains 'rg_x8 and says why' 'tmux failed: no buffer' "$err"
+T set-buffer -b tmux-pane.other keep
 # A send's own pasted buffers are gone by its exit; tmux before 3.4 turns a
 # delete-buffer -b of a missing name into deleting the newest buffer, here
 # the user's.
@@ -905,6 +922,17 @@ tp send -t "$sp" 'pasted' 2>/dev/null
 check 'rg_x8 a successful send leaves the newest user buffer' mine "$(T show-buffer -b user-newest 2>/dev/null)"
 T delete-buffer -b user-newest
 T delete-buffer -b tmux-pane.other
+
+# rg_t11: -L names another server, also when $TMUX points at this one. Pane ids
+# repeat between servers, so a lost -L would type into a pane here.
+env -u TMUX tmux -L named -f /dev/null new-session -d -s n "$(sinkcmd "$tmp/named.out")"
+sink_ready "$tmp/named.out"
+np=$(env -u TMUX tmux -L named list-panes -t n -F '#{pane_id}')
+env -u TMUX_PANE TMUX="$sock,0,0" "$BASH" "$TOOL" send -L named -t "$np" 'to named' 2>/dev/null
+check 'rg_t11 a send with -L succeeds' 0 "$?"
+settle_file "$tmp/named.out"
+check 'rg_t11 and reaches the named server' "$(hexfmt 'to named')" "$(hexfile "$tmp/named.out")"
+env -u TMUX tmux -L named kill-server
 
 # rg_x17: input disabled with select-pane -d: exit 0 and a warning.
 T select-pane -d -t "$sp"
@@ -1536,6 +1564,14 @@ sleep 0.5
 T clear-history -t "$sh"
 waitp 'rg_p8 a clear that rebuilds the screen ends (rule d)' 0 "printf '\\033[H\\033[2J\\033[3J'" --timeout 8
 killpane "$sh"
+# rg_p21: a command that clears the screen and the history keeps its status,
+# although no trace of its line is left.
+sh=$(shellpane)
+waitp 'rg_p21 a failing command that clears the screen' 7 "printf '\\033[H\\033[2J\\033[3J'; sleep 2; (exit 7)" --timeout 10
+# rg_p22: a prompt inside a full-screen program is not the shell's.
+waitp 'rg_p22 a prompt on the alternate screen does not end the wait' 7 \
+  "printf '\\033[?1049h\\033[Hme@host:/repo (main)\\n\$ '; sleep 2; printf '\\033[?1049l'; (exit 7)" --timeout 10
+killpane "$sh"
 # rg_p10: a line-1 redraw before the command runs does not end the wait.
 # Send only after the first redraw: like zle, the fixture redraws while it
 # waits at the prompt, and one landing after Enter would overwrite the echo.
@@ -1564,7 +1600,18 @@ chmod +x "$tmp/behind/date"
 waitp 'rg_p17 the command before (exit)' 3 '(exit 3)' --timeout 10
 PATH="$tmp/behind:$PATH" waitp 'rg_p17 a late echo beside a busy pane does not end the wait' 4 'echo BUSYECHO; (exit 4)' --timeout 10
 check_contains 'rg_p17 the capture has the output' BUSYECHO "$(cat "$tmp/w.out")"
+# Keys leave no text to look for, so the cursor's row alone has to tell the
+# prompt before them from the one after.
+waitp 'rg_p20 the command before (exit)' 5 '(exit 5)' --timeout 10
+tp send -t "$sh" --keys 't r u e' --enter --wait prompt --timeout 10 >/dev/null 2>&1
+check 'rg_p20 keys that echo late do not return the status before' 0 "$?"
 killpane "$sh"
+# A pane that stays after its program ended is dead, not at a prompt.
+T set-option -g remain-on-exit on
+sh=$(shellpane)
+waitp 'rg_t10 a pane whose program ends mid-wait is 66' 66 'exit 3' --timeout 5
+killpane "$sh"
+T set-option -g remain-on-exit off
 # rg_t9, rg_t10: the pane or the server going away mid-wait.
 sh=$(shellpane)
 (
@@ -1619,6 +1666,32 @@ check_contains 'wait: and ends with a result line and the marker' 'result=error 
   "$(tail -n 1 "$tmp/sig.err")"
 T send-keys -t "$sh" C-c
 killpane "$sh"
+# The same for an interrupt. A background job of this shell ignores INT, so
+# Python starts the tool with the default.
+if command -v python3 >/dev/null 2>&1; then
+  sh=$(shellpane)
+  env -u TMUX -u TMUX_PANE python3 - "$BASH" "$TOOL" send -S "$sock" -t "$sh" 'sleep 30' --enter --wait prompt \
+    --print-marker 2>"$tmp/sig.err" <<'PY'
+import signal, subprocess, sys
+
+signal.signal(signal.SIGINT, signal.default_int_handler)
+tool = subprocess.Popen(sys.argv[1:], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE)
+tool.stdout.readline()
+tool.send_signal(signal.SIGINT)
+try:
+    sys.exit(tool.wait(timeout=10))
+except subprocess.TimeoutExpired:
+    tool.kill()
+    sys.exit(99)
+PY
+  check 'wait: SIGINT is 130' 130 "$?"
+  check_contains 'wait: SIGINT ends with a result line and the marker, too' \
+    'result=error exact=- status=unknown marker=tp1:' "$(tail -n 1 "$tmp/sig.err")"
+  T send-keys -t "$sh" C-c
+  killpane "$sh"
+else
+  skip 'wait: SIGINT' 'needs Python'
+fi
 # A signal that lands inside a tmux call whose stderr goes to /dev/null still
 # reaches the caller's stderr.
 sh=$(shellpane)
@@ -1744,6 +1817,17 @@ sleep 0.3
 waita 'rg_a7 without seq, a new done finishes the wait' 0 'legacy'
 check 'rg_a7 the old marker sets no seq' '' "$(T show -pqv -t "$ag" @term_busy_seq)"
 killpane "$ag"
+# rg_a8: a turn that runs at the marker and is over before the wait starts.
+bp=$(newpane 'sleep 100')
+T set-option -p -t "$bp" @term_busy 1
+M=$(tp mark -t "$bp")
+T set-option -pu -t "$bp" @term_busy
+tp wait -t "$bp" --agent --since "$M" --start-timeout 1 --timeout 5 >/dev/null 2>&1
+check 'rg_a8 a turn that ended since the marker is done' 0 "$?"
+# rg_t12: a wait refuses the marker of another pane, as a read does.
+tp wait -t "$decoy" --agent --since "$M" --start-timeout 1 --timeout 5 >/dev/null 2>&1
+check 'rg_t12 a wait with the marker of another pane is a usage error' 64 "$?"
+killpane "$bp"
 # term-pane-mark's older pending value 1 means done: as a new value it ends
 # the wait; as the baseline it is an earlier turn's.
 lp=$(newpane 'sleep 100')
