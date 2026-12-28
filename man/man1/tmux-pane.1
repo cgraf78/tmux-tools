@@ -212,10 +212,14 @@ When there are keys or
 first leaves any mode the pane is in with
 .BR "copy-mode \-q" ,
 which discards a copy-mode selection and scroll position and also leaves
-tree, clock and view modes. Text alone reaches the program without leaving
-the mode.
+tree, clock and view modes. One line of plain text alone reaches the program
+without leaving the mode. Text with line ends, tabs or other control bytes
+leaves it, too, unless
+.B \-\-type
+is given, since tmux pastes without brackets into a pane in a mode, and a shell
+would run the lines.
 .B \-\-keep\-mode
-skips that step, and the keys go to the mode.
+skips that step: the keys go to the mode, and text arrives without brackets.
 .PP
 Everything is loaded before the sending starts, then the marker snapshot,
 the mode exit, the pastes and the keys run as one tmux command queue, so two

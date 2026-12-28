@@ -787,6 +787,9 @@ case "$1" in
       rm -f "$buffer_state"
     fi
     ;;
+  copy-mode)
+    printf '%s\n' "$*" >>"$TMUX_TOOLS_TEST_TMUX_LOG"
+    ;;
   list-buffers)
     printf '%s\n' "$*" >>"$TMUX_TOOLS_TEST_TMUX_LOG"
     buffer_state="$TMUX_TOOLS_TEST_TMUX_LOG.buffer"
@@ -1558,7 +1561,7 @@ clip_load_line=$(sed -n '1p' "$clip_log")
 clip_load_file="${clip_load_line##* }"
 clip_buffer_name="${clip_load_line#load-buffer -b }"
 clip_buffer_name="${clip_buffer_name% "$clip_load_file"}"
-expected="$(printf 'load-buffer -b %s %s\npaste-buffer -b %s -p -t %%1 -d' \
+expected="$(printf 'load-buffer -b %s %s\ncopy-mode -q -t %%1\npaste-buffer -b %s -p -t %%1 -d' \
   "$clip_buffer_name" "$clip_load_file" "$clip_buffer_name")"
 _assert_eq "clip paste uses and atomically consumes one named buffer" \
   "$expected" "$(cat "$clip_log")"

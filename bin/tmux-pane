@@ -958,13 +958,19 @@ prepare_segment() { # prepare_segment FILE BRACKETED DROP_LF
       drop=1
     fi
     if [ "$2" = 1 ]; then
-      LC_ALL=C sed "s/$esc\\[20[01]~//g" "$f.t" >"$f"
+      # Again until none is left: removing one can join another.
+      LC_ALL=C sed -e :a -e "s/$esc\\[20[01]~//g" -e ta "$f.t" >"$f"
     else
       mv "$f.t" "$f"
     fi
     rm -f "$f.t"
   fi
   [ "$drop" = 0 ] || drop_last_byte "$f"
+}
+
+# Whether FILE holds a control byte, such as a line end or a tab.
+has_control() { # has_control FILE
+  [ "$(LC_ALL=C tr -dc '\000-\037\177' <"$1" | wc -c)" -gt 0 ]
 }
 
 # An emptied file is written directly, not with head -c 0.
@@ -1107,32 +1113,46 @@ cmd_send() {
   if [ -n "$wait_mode" ] && [ "$kn" = 0 ]; then
     printf 'tmux-pane: --wait without --enter or keys waits on whatever is already running\n' >&2
   fi
-  local keymode=$g_keymode extended=0
-  if [ -n "$keymode" ]; then
-    [ "$keymode" = VT10x ] || extended=1
-  else
-    case $(tmx show-options -sv extended-keys 2>/dev/null) in on | always) extended=2 ;; esac
-  fi
-  # Turn the actions into queue commands. All input is read into files
-  # first, so a slow stdin holds neither the queue nor a loaded buffer (before
-  # 3.5, a plain paste-buffer would take a named buffer as the newest).
-  local -a qcmds=()
-  local paste_flags=() n_text=0 elen=0 fpecho=- first=1 seg
-  if has_paste_S; then paste_flags+=(-S); fi
-  [ "$type" = 1 ] || paste_flags+=(-p)
+  # All input is read into files first, so a slow stdin holds neither the
+  # queue nor a loaded buffer (before 3.5, a plain paste-buffer would take a
+  # named buffer as the newest).
+  local seg read_stdin=0 leave_mode=0
   for ((i = 0; i < ${#acts[@]}; i++)); do
     seg="$work/seg$i"
     case ${acts[$i]} in
       stdin)
         cat >"$seg"
+        read_stdin=1
         prepare_segment "$seg" "$([ "$type" = 1 ] && echo 0 || echo 1)" 1
         ;;
       text)
         printf '%s' "${vals[$i]}" >"$seg"
         prepare_segment "$seg" "$([ "$type" = 1 ] && echo 0 || echo 1)" 0
         ;;
+      *) continue ;;
     esac
+    # In a mode, tmux reports the mode's own screen, on which the program never
+    # turned bracketed paste on. A paste then arrives as typed text: a shell
+    # runs its lines and completes at its tabs.
+    if [ "$type" = 0 ] && has_control "$seg"; then leave_mode=1; fi
   done
+  # A slow stdin leaves time for the pane to die, or for someone to turn
+  # synchronize-panes on; the keys below would then reach every pane.
+  if [ "$read_stdin" = 1 ]; then
+    query_geom || die 66 "$pane is gone"
+    [ "$g_dead" != 1 ] || die 66 "$pane is dead"
+  fi
+  local keymode=$g_keymode extended=0
+  if [ -n "$keymode" ]; then
+    [ "$keymode" = VT10x ] || extended=1
+  else
+    case $(tmx show-options -sv extended-keys 2>/dev/null) in on | always) extended=2 ;; esac
+  fi
+  # Turn the actions into queue commands.
+  local -a qcmds=()
+  local paste_flags=() n_text=0 elen=0 fpecho=- first=1
+  if has_paste_S; then paste_flags+=(-S); fi
+  [ "$type" = 1 ] || paste_flags+=(-p)
   for ((i = 0; i < ${#acts[@]}; i++)); do
     seg="$work/seg$i"
     case ${acts[$i]} in
@@ -1173,8 +1193,9 @@ cmd_send() {
     fi
     qcmds=(\; set-option -p -t "$pane" synchronize-panes off ${qcmds[@]+"${qcmds[@]}"} \; "${sync_restore[@]}")
   fi
-  # Named keys go to the program, not to a mode the pane is in, unless asked.
-  if [ "$kn" -gt 0 ] && [ "$keep_mode" = 0 ]; then
+  # Named keys go to the program, not to a mode the pane is in, unless asked,
+  # and a paste that needs its brackets does not get them in a mode.
+  if [ "$((kn + leave_mode))" -gt 0 ] && [ "$keep_mode" = 0 ]; then
     qcmds=(\; copy-mode -q -t "$pane" ${qcmds[@]+"${qcmds[@]}"})
   fi
   local qstatus
