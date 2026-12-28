@@ -1,5 +1,9 @@
 #!/usr/bin/env bash
 # Real command-queue guards must reject stale lifecycle events atomically.
+
+# shellcheck source=lib/clean-env.sh
+. "$(dirname "$0")/lib/clean-env.sh" || exit 1
+
 set -uo pipefail
 unset BASH_ENV ENV
 ROOT=$(CDPATH='' cd "${BASH_SOURCE[0]%/*}/.." && pwd)

@@ -193,6 +193,14 @@ earlier history.
 
 ## Test isolation
 
+- Each `*-test` file loads `test/lib/clean-env.sh` as its first command. It
+  starts the suite once more with listed variables only, a `HOME` below which
+  nothing can exist, no live tmux or Herdr server and, on Linux, no way to
+  become root. A Python test imports `test/clean_env.py` for the same. The file
+  comes from `test-start/` of cgraf78/actions by `consumer-ci/sync.sh`; never
+  edit the copy. A variable that the tests need belongs into
+  `test/lib/clean-env.conf`. CI refuses a changed copy and a suite that does
+  not load it first.
 - Most cases use a mock `tmux` first on `PATH`. `test/copy-mark-test` also
   fakes `TMUX`/`TMUX_PANE`, capture files, and `/proc` (through
   `TERM_PANE_MARK_PROC_ROOT`), and must stay independent of a real tmux.

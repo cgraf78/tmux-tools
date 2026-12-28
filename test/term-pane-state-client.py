@@ -14,6 +14,7 @@ import time
 from collections.abc import Callable
 from pathlib import Path
 
+import clean_env  # noqa: F401
 import tmux_version
 
 ROOT = Path(__file__).resolve().parent.parent
