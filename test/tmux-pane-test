@@ -1572,6 +1572,26 @@ waitp 'rg_p21 a failing command that clears the screen' 7 "printf '\\033[H\\033[
 waitp 'rg_p22 a prompt on the alternate screen does not end the wait' 7 \
   "printf '\\033[?1049h\\033[Hme@host:/repo (main)\\n\$ '; sleep 2; printf '\\033[?1049l'; (exit 7)" --timeout 10
 killpane "$sh"
+# rg_p23: a pane that shows a full-screen program or a nested tmux has no prompt
+# to see. The wait says so once, first, and is otherwise the same.
+hint='shows a full-screen program or a nested tmux'
+sh=$(shellpane)
+res=$(tp wait -t "$sh" --prompt --timeout 5 2>&1 >/dev/null)
+check_absent 'rg_p23 no hint at a prompt' "$hint" "$res"
+res=$(tp send -t "$sh" "printf '\\033[?1049h'; sleep 1; printf '\\033[?1049l'" --enter --wait prompt --timeout 10 2>&1 >/dev/null)
+check 'rg_p23 a command that uses the alternate screen is done' 0 "$?"
+check_absent 'rg_p23 and gets no hint' "$hint" "$res"
+T send-keys -t "$sh" "printf '\\033[?1049h'; read -r _; printf '\\033[?1049l'; (exit 6)" Enter
+sleep 0.5
+res=$(tp wait -t "$sh" --prompt --timeout 1 2>&1 >/dev/null)
+check 'rg_p23 a wait on the alternate screen still times out' 124 "$?"
+check 'rg_p23 with one hint' 1 "$(printf '%s\n' "$res" | grep -c "$hint")"
+check 'rg_p23 before the result line' 'result=timeout exact=- status=unknown' "$(printf '%s\n' "$res" | tail -n 1)"
+res=$(tp wait -t "$sh" --agent --timeout 2 2>&1 >/dev/null)
+check_absent 'rg_p23 an agent wait gets none' "$hint" "$res"
+res=$(tp send -t "$sh" 'go' --enter --wait prompt --timeout 10 2>&1 >/dev/null)
+check 'rg_p23 a wait that sees the program end has its status' 6 "$?"
+killpane "$sh"
 # rg_p10: a line-1 redraw before the command runs does not end the wait.
 # Send only after the first redraw: like zle, the fixture redraws while it
 # waits at the prompt, and one landing after Enter would overwrite the echo.

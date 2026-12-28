@@ -1570,6 +1570,12 @@ wait_prompt() { # wait_prompt DEADLINE SETTLE
     [ -n "$wait_ident" ] || wait_ident=$(history_ident)
   fi
   query_geom || gone_or
+  # The shell's prompt is out of sight there, so say why the wait may take all
+  # its time. A command that opens such a screen itself is no reason: with a
+  # marker, the pane must have shown it before the send, too.
+  if [ "$g_alt" = 1 ] && { [ "$w_have" = 0 ] || [ "$m_alt" = 1 ]; }; then
+    printf 'tmux-pane: %s shows a full-screen program or a nested tmux; --wait prompt sees no prompt until it ends\n' "$pane" >&2
+  fi
   while :; do
     poll_once 1 || gone_or
     if [ "${p_state%% *}" = prompt ]; then
