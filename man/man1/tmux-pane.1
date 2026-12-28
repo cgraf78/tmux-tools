@@ -422,6 +422,9 @@ remote shells and nested tmux are not supported. A shell that echoes its input
 later than
 .B \-\-settle
 can still be taken for one that is done; give it more seconds there.
+When the pane already shows the alternate screen, as with a full-screen program
+or a nested tmux, a line on standard error says so at the start; the wait and
+its result stay the same.
 .SS Resuming
 After 124, or after 68 once the question is answered, run
 .B wait \-\-since
