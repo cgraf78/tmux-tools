@@ -410,14 +410,18 @@ or
 .BR # )
 under a first line with the prompt identity, outside the alternate screen.
 With a marker, a prompt counts only after progress: an exact marker with the
-cursor past it, window activity after the send's second, a steady prompt
+cursor past it, window activity after the send's second with the cursor on
+another row or away from the prompt in between, a steady prompt
 whose screen differs from the marker's, or a steady prompt after
 .B \-\-settle
 seconds on an unchanged screen with activity. The result's status is the
 prompt's
 .BR [N] ,
 or 0 without one, and is the exit status. Typeahead, other prompt shapes,
-remote shells and nested tmux are not supported.
+remote shells and nested tmux are not supported. A shell that echoes its input
+later than
+.B \-\-settle
+can still be taken for one that is done; give it more seconds there.
 .SS Resuming
 After 124, or after 68 once the question is answered, run
 .B wait \-\-since
