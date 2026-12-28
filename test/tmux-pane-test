@@ -871,6 +871,51 @@ check 'rg_x4 an embedded bracket end is stripped' "$(hexfmt '\033[200~ab\033[201
 tp send -t "$bp" --type "$(printf 'a\033[201~b')" 2>/dev/null
 settle_file "$bo"
 check 'rg_x4 --type keeps the bytes unbracketed' "$(hexfmt 'a\033[201~b')" "$(hexfile "$bo")"
+: >"$bo"
+tp send -t "$bp" "$(printf 'a\033[20\033[201~1~b')" 2>/dev/null
+settle_file "$bo"
+check 'rg_x4 a bracket end that a strip joins is stripped, too' "$(hexfmt '\033[200~ab\033[201~')" "$(hexfile "$bo")"
+# rg_x17: tmux pastes without brackets into a pane in a mode, so a shell
+# there would run the lines. The mode goes first, unless asked to stay.
+: >"$bo"
+T copy-mode -t "$bp"
+tp send -t "$bp" "$(printf 'L1\nL2')" 2>/dev/null
+settle_file "$bo"
+check 'rg_x17 lines sent to a pane in copy mode are one bracketed paste' "$(hexfmt '\033[200~L1\rL2\033[201~')" "$(hexfile "$bo")"
+: >"$bo"
+T copy-mode -t "$bp"
+printf 'one\ttab' | tp send -t "$bp" - 2>/dev/null
+settle_file "$bo"
+check 'rg_x17 and so is a tab from stdin' "$(hexfmt '\033[200~one\ttab\033[201~')" "$(hexfile "$bo")"
+: >"$bo"
+T copy-mode -t "$bp"
+tp send -t "$bp" --keep-mode "$(printf 'L1\nL2')" 2>/dev/null
+settle_file "$bo"
+check 'rg_x17 --keep-mode keeps the mode' 1 "$(T display -p -t "$bp" '#{pane_in_mode}')"
+: >"$bo"
+printf 'C1\nC2' >"$tmp/clip"
+env -u TMUX_PANE TMUX="$sock,0,0" "$BASH" "$ROOT/bin/tmux-clip-paste" --file "$tmp/clip" --pane "$bp"
+settle_file "$bo"
+check 'rg_x17 tmux-clip-paste leaves the mode as well' "$(hexfmt '\033[200~C1\rC2\033[201~')" "$(hexfile "$bo")"
+: >"$bo"
+T copy-mode -t "$bp"
+printf 'plain' >"$tmp/clip"
+env -u TMUX_PANE TMUX="$sock,0,0" "$BASH" "$ROOT/bin/tmux-clip-paste" --file "$tmp/clip" --pane "$bp"
+settle_file "$bo"
+check 'rg_x17 but keeps it for one plain line' 1 "$(T display -p -t "$bp" '#{pane_in_mode}')"
+check 'rg_x17 which arrives' "$(hexfmt 'plain')" "$(hexfile "$bo")"
+# A pane that closes while the send still reads its input is gone, not unknown.
+(
+  sleep 1
+  T kill-pane -t "$bp"
+) &
+res=$({
+  sleep 2
+  printf late
+} | tp send -t "$bp" - --enter --wait prompt 2>&1 >/dev/null)
+check 'rg_t10 a pane that closes during a slow stdin is 66' 66 "$?"
+check_contains 'rg_t10 and reports result=gone, too' 'result=gone' "$res"
+wait
 killpane "$bp"
 
 # rg_x3: two senders. A loads its slow stdin before its queue runs, so B can
@@ -1071,6 +1116,20 @@ settle_file "$x2t_out"
 check 'sync: with a pane-level on, keys still reach only the target' '' "$(hexfile "$x2o_out")"
 check 'sync: and the pane-level on is restored' on "$(T show-options -pqv -t "$x2t" synchronize-panes)"
 T set-option -pu -t "$x2t" synchronize-panes
+# Someone turns it on while the send still reads its input.
+T set-option -w -t "$x2t" synchronize-panes off
+: >"$x2t_out"
+: >"$x2o_out"
+{
+  sleep 2
+  printf late
+} | tp send -t "$x2t" - --enter 2>/dev/null &
+sleep 1
+T set-option -w -t "$x2t" synchronize-panes on
+wait "$!"
+settle_file "$x2t_out"
+check 'sync: turned on during a slow stdin, the text and Enter reach the target' "$(hexfmt 'late\r')" "$(hexfile "$x2t_out")"
+check 'sync: and Enter reaches no other pane' '' "$(hexfile "$x2o_out")"
 # A queue that stops right after the override still gets its setting back.
 SHIM_STOP_AFTER=off tps /dev/null send -t "$x2t" --keys a >/dev/null 2>&1
 check 'sync: a queue that stops part way fails' 1 "$?"

@@ -31,7 +31,10 @@ tmux-clip-paste \- paste popup-selected text into the current tmux pane
 .B tmux-clip-paste
 loads a handoff file into the tmux paste buffer, pastes it into the current
 pane, and removes the file. With an explicit pane target it can deliver text
-behind a picker popup before that popup closes. It also supports serialized
+behind a picker popup before that popup closes. For text with line ends, tabs
+or other control bytes, a pane in copy mode or another mode leaves it first,
+since tmux would paste there without the program's brackets, and a shell would
+run the lines. It also supports serialized
 two-phase handoffs.
 .PP
 The default path is isolated by tmux server and pane inside a private per-user

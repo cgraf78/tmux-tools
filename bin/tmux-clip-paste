@@ -513,6 +513,12 @@ trap '_record_paste_signal 143' TERM
 # Retain recovery for every ambiguous outcome; warn that delivery may already
 # have happened so callers never blindly retry and duplicate the selection.
 paste_status=0
+# In copy mode, tmux pastes without the program's brackets: a shell would run
+# the lines and complete at the tabs. One plain line has neither, so it leaves
+# the scroll position alone.
+if (($(LC_ALL=C tr -dc '\000-\037\177' <"$claim_file" | wc -c) > 0)); then
+  tmux copy-mode -q -t "$target_pane" >/dev/null 2>&1 || :
+fi
 tmux paste-buffer -b "$buffer_name" -p -t "$target_pane" -d || paste_status=$?
 if ((paste_status == 0)); then
   buffer_name=""
